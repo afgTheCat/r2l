@@ -87,7 +87,7 @@ pub use hooks::on_policy::{
     OnPolicyHooks, OnPolicyTrainingHooks,
     commands::{OnPolicyControlEndpoint, OnPolicyControlHandle},
 };
-pub use hooks::progress::TrainingLimit;
+pub use hooks::progress::{SharedTrainingProgress, TrainingLimit, TrainingProgress};
 pub use hooks::sampler::{OnPolicySampler, SamplerHook};
 pub use inference::{InferenceEnv, InferencePolicy, InferenceRunner};
 pub use r2l_core::error::{self, Error};

@@ -12,7 +12,8 @@ pub(crate) mod sampler;
 
 use std::num::NonZeroUsize;
 
-pub use algorithm::{A2CConfig, AlgoBackendConfig, AlgoConfig, PPOConfig};
+pub use algorithm::{A2CConfig, AlgoBackendConfig, AlgoConfig, BuildAgent, PPOConfig};
+pub use learner::BuildLearner;
 use networks::NetworkConfig;
 pub use on_policy_hook::TrainingArtifactsConfig;
 pub use optimizer::{AdamWConfig, GradientClippingConfig, LearningRateSchedule, OptimizerConfig};
@@ -35,7 +36,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
 use crate::{
     OnPolicyHooks, TrainingLimit,
-    backend::{Backend, BackendConfig},
+    backend::BackendConfig,
     builders::{
         learner::{LearnerConfig, LearningHookConfig},
         on_policy_hook::OnPolicyHookConfig,
@@ -606,33 +607,6 @@ impl<A, B, E: Env> OnPolicyBuilder<A, B, E> {
     }
 }
 
-impl<A, E: Env> OnPolicyBuilder<A, CandleDevice, E> {
-    fn build_learner(
-        &self,
-        description: &EnvDescription<E::Tensor>,
-    ) -> Result<CandlePolicyValueLearner> {
-        let device = self.algo_backend.backend.build()?;
-        if let Some(seed) = self.config.seed {
-            Backend::Candle(device.clone()).seed(seed)?;
-        }
-        self.config
-            .learner_builder
-            .build_candle_learner(description, &device)
-    }
-}
-
-impl<A, E: Env> OnPolicyBuilder<A, BurnBackendConfig, E> {
-    fn build_learner(
-        &self,
-        description: &EnvDescription<E::Tensor>,
-    ) -> Result<BurnPolicyValueLearner> {
-        if let Some(seed) = self.config.seed {
-            Backend::Burn.seed(seed)?;
-        }
-        self.config.learner_builder.build_burn_learner(description)
-    }
-}
-
 impl<B, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     /// Sets the maximum PPO epochs performed for each rollout.
     ///
@@ -679,8 +653,13 @@ impl<B, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     }
 }
 
-impl<E: Env> OnPolicyBuilder<PPOConfig, CandleDevice, E> {
-    /// Builds the configured Candle PPO training algorithm.
+impl<A, B, E> OnPolicyBuilder<A, B, E>
+where
+    B: BuildLearner,
+    A: BuildAgent<B::Learner>,
+    E: Env,
+{
+    /// Builds the configured on-policy training algorithm.
     ///
     /// Move the builder to the training thread before building; the algorithm is not `Send`.
     ///
@@ -691,104 +670,19 @@ impl<E: Env> OnPolicyBuilder<PPOConfig, CandleDevice, E> {
     /// # Panics
     ///
     /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<PPOCandle, E>>> {
+    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A::Agent, E>>> {
         let progress = self.progress();
         let description = self.env_builder.env_description()?;
-        let learner = self.build_learner(&description)?;
-        let agent = self.config.algo_config.build_ppo(
-            &self.algo_backend.algo,
-            learner,
-            &self.config.learning_hook,
-            &self.config.learner_builder.optimizer,
-            progress.clone(),
-            self.n_envs(),
-        );
-        let backend = BackendConfig::from(self.algo_backend.backend);
-        self.finish_build(agent, &description, backend, progress)
-    }
-}
-
-impl<E: Env> OnPolicyBuilder<PPOConfig, BurnBackendConfig, E> {
-    /// Builds the configured Burn PPO training algorithm.
-    ///
-    /// Move the builder to the training thread before building; the algorithm is not `Send`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the learner, sampler, or lifecycle hooks cannot be constructed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<PPOBurn, E>>> {
-        let progress = self.progress();
-        let description = self.env_builder.env_description()?;
-        let learner = self.build_learner(&description)?;
-        let agent = self.config.algo_config.build_ppo(
-            &self.algo_backend.algo,
-            learner,
-            &self.config.learning_hook,
-            &self.config.learner_builder.optimizer,
-            progress.clone(),
-            self.n_envs(),
-        );
-        let backend = BackendConfig::from(self.algo_backend.backend);
-        self.finish_build(agent, &description, backend, progress)
-    }
-}
-
-impl<E: Env> OnPolicyBuilder<A2CConfig, CandleDevice, E> {
-    /// Builds the configured Candle A2C training algorithm.
-    ///
-    /// Move the builder to the training thread before building; the algorithm is not `Send`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the learner, sampler, or lifecycle hooks cannot be constructed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A2CCandle, E>>> {
-        let progress = self.progress();
-        let description = self.env_builder.env_description()?;
-        let learner = self.build_learner(&description)?;
-        let agent = self.config.algo_config.build_a2c(
-            learner,
-            &self.config.learning_hook,
-            &self.config.learner_builder.optimizer,
-            progress.clone(),
-            self.n_envs(),
-        );
-        let backend = BackendConfig::Candle(self.algo_backend.backend);
-        self.finish_build(agent, &description, backend, progress)
-    }
-}
-
-impl<E: Env> OnPolicyBuilder<A2CConfig, BurnBackendConfig, E> {
-    /// Builds the configured Burn A2C training algorithm.
-    ///
-    /// Move the builder to the training thread before building; the algorithm is not `Send`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the learner, sampler, or lifecycle hooks cannot be constructed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A2CBurn, E>>> {
-        let progress = self.progress();
-        let description = self.env_builder.env_description()?;
-        let learner = self.build_learner(&description)?;
-        let agent = self.config.algo_config.build_a2c(
-            learner,
-            &self.config.learning_hook,
-            &self.config.learner_builder.optimizer,
-            progress.clone(),
-            self.n_envs(),
-        );
-        let backend = BackendConfig::Burn(self.algo_backend.backend);
+        let learner = self.algo_backend.backend.build_learner(
+            &self.config.learner_builder,
+            &description,
+            self.config.seed,
+        )?;
+        let agent = self
+            .algo_backend
+            .algo
+            .build_agent(learner, &self.config, progress.clone());
+        let backend = self.algo_backend.backend.clone().into();
         self.finish_build(agent, &description, backend, progress)
     }
 }

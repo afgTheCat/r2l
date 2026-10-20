@@ -72,18 +72,22 @@ pub(crate) struct TrainingCounters {
     n_evaluations: usize,
 }
 
+/// Progress and schedule shared by training and learning hooks.
 #[derive(Clone)]
-pub(crate) struct TrainingProgress {
+pub struct TrainingProgress {
     counters: TrainingCounters,
     training_limit: TrainingLimit,
     total_rollouts: Option<usize>,
     n_envs: NonZeroUsize,
 }
 
-pub(crate) type SharedTrainingProgress = Rc<RefCell<TrainingProgress>>;
+/// Shared, single-threaded access to training progress.
+pub type SharedTrainingProgress = Rc<RefCell<TrainingProgress>>;
 
 impl TrainingProgress {
-    pub(crate) fn n_envs(&self) -> NonZeroUsize {
+    /// Returns the number of training environments.
+    #[must_use]
+    pub fn n_envs(&self) -> NonZeroUsize {
         self.n_envs
     }
 
@@ -102,7 +106,8 @@ impl TrainingProgress {
     /// * `training_limit` - Determines when the training loop stops.
     /// * `rollout_mode` - Collection bound used to calculate the total rollout count once.
     /// * `n_envs` - Number of training environments, also used to size rollout reward tracking.
-    pub(crate) fn shared(
+    #[must_use]
+    pub fn shared(
         training_limit: TrainingLimit,
         rollout_mode: RolloutMode,
         n_envs: NonZeroUsize,

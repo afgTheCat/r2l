@@ -3,8 +3,9 @@ use candle_core::Device;
 use r2l_core::{
     env::EnvDescription,
     error::Error,
-    models::ActivationFunction,
+    models::{ActivationFunction, ToSafetensors},
     networks::{MlpConfig, NetworkConfig},
+    on_policy::learning_module::OnPolicyLearner,
     tensor::R2lTensor,
 };
 use r2l_distributions::learning_modules::burn_lm::{
@@ -19,6 +20,7 @@ use crate::LearningHook;
 use crate::hooks::progress::SharedTrainingProgress;
 use crate::{
     OptimizerConfig,
+    backend::{Backend, BackendConfig, BurnBackendConfig, CandleDevice},
     builders::{networks::NetworkBuilder, policy::PolicyBuilder},
 };
 
@@ -132,6 +134,62 @@ impl LearnerConfig {
     }
 }
 
+/// Maps a backend configuration to its learner and initializes its runtime state.
+pub trait BuildLearner: Clone + Into<BackendConfig> {
+    /// Learner produced by this backend.
+    type Learner: OnPolicyLearner<Policy: ToSafetensors>;
+
+    /// Builds fresh networks and optimizers after applying the optional seed.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Network and optimizer settings.
+    /// * `description` - Observation and action spaces used to size the networks.
+    /// * `seed` - Optional random seed applied before constructing the networks.
+    ///
+    /// # Errors
+    /// Returns an error if device initialization or learner construction fails.
+    fn build_learner<T: R2lTensor>(
+        &self,
+        config: &LearnerConfig,
+        description: &EnvDescription<T>,
+        seed: Option<u64>,
+    ) -> Result<Self::Learner, Error>;
+}
+
+impl BuildLearner for CandleDevice {
+    type Learner = CandlePolicyValueLearner;
+
+    fn build_learner<T: R2lTensor>(
+        &self,
+        config: &LearnerConfig,
+        description: &EnvDescription<T>,
+        seed: Option<u64>,
+    ) -> Result<Self::Learner, Error> {
+        let device = self.build()?;
+        if let Some(seed) = seed {
+            Backend::Candle(device.clone()).seed(seed)?;
+        }
+        config.build_candle_learner(description, &device)
+    }
+}
+
+impl BuildLearner for BurnBackendConfig {
+    type Learner = BurnPolicyValueLearner;
+
+    fn build_learner<T: R2lTensor>(
+        &self,
+        config: &LearnerConfig,
+        description: &EnvDescription<T>,
+        seed: Option<u64>,
+    ) -> Result<Self::Learner, Error> {
+        if let Some(seed) = seed {
+            Backend::Burn.seed(seed)?;
+        }
+        config.build_burn_learner(description)
+    }
+}
+
 /// Loss settings shared by PPO and A2C learning hooks.
 #[derive(Serialize, Deserialize)]
 pub struct LearningHookConfig {
@@ -165,7 +223,7 @@ impl LearningHookConfig {
     /// * `algorithm` - Fresh algorithm-specific learning and reporting state.
     /// * `optimizer` - Supplies the authoritative policy and value learning-rate schedules.
     /// * `progress` - Shared training progress used to evaluate the schedules.
-    pub(crate) fn build<A>(
+    pub fn build<A>(
         &self,
         algorithm: A,
         optimizer: &OptimizerConfig,

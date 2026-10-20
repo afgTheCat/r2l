@@ -4,10 +4,10 @@ use r2l_agents::on_policy_algorithms::{
     a2c::{A2C, A2CParams},
     ppo::{PPO, PPOParams},
 };
-use r2l_core::on_policy::learning_module::OnPolicyLearner;
+use r2l_core::on_policy::{algorithm::Agent, learning_module::OnPolicyLearner};
 use serde::{Deserialize, Serialize};
 
-use super::{learner::LearningHookConfig, optimizer::OptimizerConfig};
+use super::OnPolicyConfig;
 use crate::{
     A2CSettings, ClipRangeSchedule, PPOSettings,
     hooks::{
@@ -74,58 +74,97 @@ impl Default for AlgoConfig {
     }
 }
 
-impl AlgoConfig {
-    pub(crate) fn build_ppo<M: OnPolicyLearner>(
+/// Maps algorithm settings and a learner to their concrete agent type.
+pub trait BuildAgent<M: OnPolicyLearner> {
+    /// Agent wrapping the supplied learner and its policy.
+    type Agent: Agent<Tensor = M::Tensor, Actor = M::Policy>;
+
+    /// Constructs the agent and its learning hooks.
+    ///
+    /// # Arguments
+    ///
+    /// * `learner` - Initialized policy/value learner.
+    /// * `config` - Shared on-policy training settings.
+    /// * `progress` - Training progress shared with the algorithm lifecycle hooks.
+    fn build_agent(
         &self,
-        config: &PPOConfig,
         learner: M,
-        learning_hook: &LearningHookConfig,
-        optimizer: &OptimizerConfig,
+        config: &OnPolicyConfig,
         progress: SharedTrainingProgress,
-        n_envs: NonZeroUsize,
-    ) -> PPO<M, PPOLearningHook> {
+    ) -> Self::Agent;
+}
+
+impl<M: OnPolicyLearner> BuildAgent<M> for PPOConfig {
+    type Agent = PPO<M, PPOLearningHook>;
+
+    fn build_agent(
+        &self,
+        learner: M,
+        config: &OnPolicyConfig,
+        progress: SharedTrainingProgress,
+    ) -> Self::Agent {
+        let algo_config = &config.algo_config;
         let params = PPOParams {
-            clip_range: config.clip_range_schedule.initial_value(),
-            gamma: self.gamma,
-            lambda: self.lambda,
-            sample_size: self.sample_size.get(),
+            clip_range: self.clip_range_schedule.initial_value(),
+            gamma: algo_config.gamma,
+            lambda: algo_config.lambda,
+            sample_size: algo_config.sample_size.get(),
         };
         let settings = PPOSettings {
-            total_epochs: config.total_epochs,
+            total_epochs: self.total_epochs,
             current_epoch: 0,
-            clip_range_schedule: config.clip_range_schedule,
-            target_kl: config.target_kl.map(|target| TargetKl {
+            clip_range_schedule: self.clip_range_schedule,
+            target_kl: self.target_kl.map(|target| TargetKl {
                 target,
                 target_exceeded: false,
             }),
-            reporter: RolloutReporter::new(None, self.log_progress, n_envs),
+            reporter: RolloutReporter::new(
+                None,
+                algo_config.log_progress,
+                progress.borrow().n_envs(),
+            ),
         };
         PPO {
             lm: learner,
-            hooks: learning_hook.build(settings, optimizer, progress),
+            hooks: config.learning_hook.build(
+                settings,
+                &config.learner_builder.optimizer,
+                progress,
+            ),
             params,
         }
     }
+}
 
-    pub(crate) fn build_a2c<M: OnPolicyLearner>(
+impl<M: OnPolicyLearner> BuildAgent<M> for A2CConfig {
+    type Agent = A2C<M, A2CLearningHook>;
+
+    fn build_agent(
         &self,
         learner: M,
-        learning_hook: &LearningHookConfig,
-        optimizer: &OptimizerConfig,
+        config: &OnPolicyConfig,
         progress: SharedTrainingProgress,
-        n_envs: NonZeroUsize,
-    ) -> A2C<M, A2CLearningHook> {
+    ) -> Self::Agent {
+        let algo_config = &config.algo_config;
         let params = A2CParams {
-            gamma: self.gamma,
-            lambda: self.lambda,
-            sample_size: self.sample_size.get(),
+            gamma: algo_config.gamma,
+            lambda: algo_config.lambda,
+            sample_size: algo_config.sample_size.get(),
         };
         let settings = A2CSettings {
-            reporter: RolloutReporter::new(None, self.log_progress, n_envs),
+            reporter: RolloutReporter::new(
+                None,
+                algo_config.log_progress,
+                progress.borrow().n_envs(),
+            ),
         };
         A2C {
             lm: learner,
-            hooks: learning_hook.build(settings, optimizer, progress),
+            hooks: config.learning_hook.build(
+                settings,
+                &config.learner_builder.optimizer,
+                progress,
+            ),
             params,
         }
     }
