@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     OnPolicyBuilder, OnPolicyHooks, PPOBuilder, PPOBurn,
     backend::BurnBackendConfig,
-    builders::{AlgoBackendConfig, OnPolicyConfig, PPOConfig},
+    builders::{OnPolicyRecipe, PPOConfig},
     constants::{ACTOR_FILE, NORMALIZER_FILE},
     hooks::{on_policy::evaluation::ScheduledEvaluator, progress::TrainingCounters},
     utils::RewardNormalizer,
@@ -29,11 +29,10 @@ const STATE_FILE: &str = "state.yaml";
 const LEARNER_FILE: &str = "learner.bpk";
 
 #[derive(Serialize, Deserialize)]
-struct BuilderRecipe<C = OnPolicyConfig, A = AlgoBackendConfig<PPOConfig, BurnBackendConfig>> {
+struct SnapshotRecipe<R = OnPolicyRecipe<PPOConfig, BurnBackendConfig>> {
     version: u32,
     agent: String,
-    config: C,
-    algo_backend: A,
+    recipe: R,
     n_envs: usize,
     description: EnvDescription<VecTensor>,
 }
@@ -83,11 +82,10 @@ impl SnapshotAlgo {
     ) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
         let description = builder.env_builder.env_description()?;
-        let recipe = BuilderRecipe {
+        let recipe = SnapshotRecipe {
             version: 1,
             agent: "ppo_burn".to_owned(),
-            config: &builder.config,
-            algo_backend: &builder.algo_backend,
+            recipe: &builder.recipe,
             n_envs: builder.env_builder.num_envs(),
             description: EnvDescription::new(
                 description.observation_space.convert()?,
@@ -130,11 +128,7 @@ impl SnapshotAlgo {
                 "environment spaces differ from the snapshot",
             ));
         }
-        Ok(OnPolicyBuilder::from_config(
-            recipe.config,
-            recipe.algo_backend,
-            env_builder,
-        ))
+        Ok(OnPolicyBuilder::from_recipe(recipe.recipe, env_builder))
     }
 
     /// Loads the saved Burn model and optimizer records.
@@ -190,6 +184,7 @@ impl SnapshotAlgo {
         Self::validate_state(&recipe, &state)?;
         if best_reward.is_some() {
             let artifacts = recipe
+                .recipe
                 .config
                 .hook_config
                 .training_artifacts
@@ -252,6 +247,7 @@ impl SnapshotAlgo {
         }
         if state.best_reward.is_some() {
             let artifacts = recipe
+                .recipe
                 .config
                 .hook_config
                 .training_artifacts
@@ -271,8 +267,8 @@ impl SnapshotAlgo {
         Ok(algo)
     }
 
-    fn read_builder(&self) -> Result<BuilderRecipe> {
-        let recipe: BuilderRecipe = self.read_yaml(BUILDER_FILE)?;
+    fn read_builder(&self) -> Result<SnapshotRecipe> {
+        let recipe: SnapshotRecipe = self.read_yaml(BUILDER_FILE)?;
         if recipe.version != 1 || recipe.agent != "ppo_burn" {
             return Err(Error::invalid_state(
                 "read snapshot",
@@ -282,9 +278,9 @@ impl SnapshotAlgo {
         Ok(recipe)
     }
 
-    fn validate_state(recipe: &BuilderRecipe, state: &TrainingState) -> Result<()> {
+    fn validate_state(recipe: &SnapshotRecipe, state: &TrainingState) -> Result<()> {
         use crate::{ObsNormalizerConfig, RewardNormalizerConfig};
-        let config = &recipe.config.sampler_configuration;
+        let config = &recipe.recipe.config.sampler_configuration;
         if state.observation_normalizer.is_some()
             != matches!(config.obs_normalizer, ObsNormalizerConfig::Enabled { .. })
             || state.reward_statistics.is_some()
@@ -310,6 +306,7 @@ impl SnapshotAlgo {
         }
         if state.best_reward.is_some()
             && !recipe
+                .recipe
                 .config
                 .hook_config
                 .training_artifacts

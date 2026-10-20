@@ -5,8 +5,8 @@ use std::{num::NonZeroUsize, path::Path};
 use anyhow::{Context, ensure};
 use r2l::{
     AdamWConfig, BackendConfig, ClipRangeSchedule, GradientClippingConfig, LearningRateSchedule,
-    ObsNormalizerConfig, OnPolicyConfig, OptimizerConfig, PPOConfig, RewardNormalizerConfig,
-    SdeConfig, TrainingArtifactsConfig, TrainingLimit,
+    ObsNormalizerConfig, OnPolicyConfig, OnPolicyRecipe, OptimizerConfig, PPOConfig,
+    RewardNormalizerConfig, SdeConfig, TrainingArtifactsConfig, TrainingLimit,
 };
 use r2l_benchmark_task::R2lTask;
 use serde::{Deserialize, Deserializer, de};
@@ -219,13 +219,15 @@ impl RlZooEnvironmentConfig {
             RewardNormalizerConfig::Disabled
         };
         Ok(R2lTask {
-            backend,
-            ppo: PPOConfig {
-                total_epochs,
-                clip_range_schedule: self.clip_range.into_clip_range_schedule(),
-                ..Default::default()
+            recipe: OnPolicyRecipe {
+                backend,
+                algo: PPOConfig {
+                    total_epochs,
+                    clip_range_schedule: self.clip_range.into_clip_range_schedule(),
+                    ..Default::default()
+                },
+                config,
             },
-            config,
             env_name,
             n_envs,
         })

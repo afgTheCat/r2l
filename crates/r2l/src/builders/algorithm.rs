@@ -16,21 +16,6 @@ use crate::{
     },
 };
 
-/// Concrete algorithm and backend settings selected by an on-policy builder.
-#[derive(Serialize, Deserialize)]
-pub struct AlgoBackendConfig<A, B> {
-    /// Algorithm-specific settings.
-    pub algo: A,
-    /// Concrete backend configuration.
-    pub backend: B,
-}
-
-impl<A, B> AlgoBackendConfig<A, B> {
-    pub fn new(algo: A, backend: B) -> Self {
-        Self { algo, backend }
-    }
-}
-
 /// PPO-specific epoch, clipping, and early-stopping settings.
 #[derive(Serialize, Deserialize)]
 pub struct PPOConfig {

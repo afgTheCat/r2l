@@ -73,8 +73,8 @@ mod utils;
 
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
 pub use builders::{
-    A2CBuilder, A2CBurn, A2CCandle, AdamWConfig, AlgoBackendConfig, GradientClippingConfig,
-    LearningRateSchedule, ObsNormalizerConfig, OnPolicyBuilder, OnPolicyConfig, OptimizerConfig,
+    A2CBuilder, A2CBurn, A2CCandle, AdamWConfig, GradientClippingConfig, LearningRateSchedule,
+    ObsNormalizerConfig, OnPolicyBuilder, OnPolicyConfig, OnPolicyRecipe, OptimizerConfig,
     PPOBuilder, PPOBurn, PPOCandle, PPOConfig, RewardNormalizerConfig, TrainingArtifactsConfig,
 };
 pub use evaluator::EvaluationSettings;
