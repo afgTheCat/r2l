@@ -22,8 +22,8 @@ use r2l_agents::on_policy_algorithms::{a2c::A2C, ppo::PPO};
 use r2l_core::error::Result;
 use r2l_core::{
     env::{Env, EnvBuilder, EnvBuilderType, EnvDescription},
-    models::{ActivationFunction, ToSafetensors},
-    on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyRuntime},
+    models::ActivationFunction,
+    on_policy::algorithm::{OnPolicyAlgorithm, OnPolicyRuntime},
 };
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearner as BurnPolicyValueLearner;
 use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
@@ -36,7 +36,6 @@ use serde::{Deserialize, Serialize};
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
 use crate::{
     OnPolicyHooks, TrainingLimit,
-    backend::BackendConfig,
     builders::{
         learner::{LearnerConfig, LearningHookConfig},
         on_policy_hook::OnPolicyHookConfig,
@@ -85,13 +84,13 @@ pub struct OnPolicyConfig {
 /// minibatches of 64 samples, and a joint Adam optimizer with decoupled weight
 /// decay and a learning rate of `3e-4`.
 #[must_use]
-pub struct OnPolicyBuilder<A, B, E: Env + 'static> {
+pub struct OnPolicyBuilder<A: BuildAgent<B::Learner>, B: BuildLearner, E: Env + 'static> {
     pub(crate) algo_backend: AlgoBackendConfig<A, B>,
     pub(crate) config: OnPolicyConfig,
     pub(crate) env_builder: EnvBuilderType<E>,
 }
 
-impl<A, B, E: Env> OnPolicyBuilder<A, B, E> {
+impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E> {
     fn configured<EB: EnvBuilder<Env = E>>(
         env_builder: EB,
         n_envs: usize,
@@ -491,51 +490,30 @@ impl<A, B, E: Env> OnPolicyBuilder<A, B, E> {
         self
     }
 
-    fn finish_build<AG: Agent<Actor: ToSafetensors>>(
-        self,
-        agent: AG,
-        description: &EnvDescription<E::Tensor>,
-        backend: BackendConfig,
-        progress: SharedTrainingProgress,
-    ) -> Result<OnPolicyAlgorithm<OnPolicyHooks<AG, E>>> {
-        let policy = &self.config.learner_builder.policy_config;
-        let obs_normalizer = self
-            .config
-            .sampler_configuration
-            .build_obs_normalizer(description.observation_space.observation_shape());
-        let sampler = self
-            .config
-            .sampler_configuration
-            .build_sampler(&self.env_builder, obs_normalizer.clone())?;
-        let hooks = self.config.hook_config.build(
-            &self.env_builder,
-            policy,
-            description,
-            backend,
-            obs_normalizer,
-            progress,
-        )?;
-        Ok(OnPolicyAlgorithm::new(
-            OnPolicyRuntime::new(agent, sampler),
-            hooks,
-        ))
-    }
-
     /// Uses Candle on `device` while preserving the algorithm settings.
     ///
     /// # Arguments
     ///
     /// * `device` - Device kind and ordinal to initialize when building the algorithm.
-    pub fn with_candle(self, device: CandleDevice) -> OnPolicyBuilder<A, CandleDevice, E> {
+    pub fn with_candle(self, device: CandleDevice) -> OnPolicyBuilder<A, CandleDevice, E>
+    where
+        A: BuildAgent<CandlePolicyValueLearner>,
+    {
         self.with_backend(device)
     }
 
     /// Uses the default Burn backend while preserving the algorithm settings.
-    pub fn with_burn(self) -> OnPolicyBuilder<A, BurnBackendConfig, E> {
+    pub fn with_burn(self) -> OnPolicyBuilder<A, BurnBackendConfig, E>
+    where
+        A: BuildAgent<BurnPolicyValueLearner>,
+    {
         self.with_backend(BurnBackendConfig)
     }
 
-    fn with_backend<B2>(self, backend: B2) -> OnPolicyBuilder<A, B2, E> {
+    fn with_backend<B2: BuildLearner>(self, backend: B2) -> OnPolicyBuilder<A, B2, E>
+    where
+        A: BuildAgent<B2::Learner>,
+    {
         OnPolicyBuilder {
             algo_backend: AlgoBackendConfig {
                 algo: self.algo_backend.algo,
@@ -605,9 +583,53 @@ impl<A, B, E: Env> OnPolicyBuilder<A, B, E> {
         };
         self
     }
+
+    /// Builds the configured on-policy training algorithm.
+    ///
+    /// Move the builder to the training thread before building; the algorithm is not `Send`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the learner, sampler, or lifecycle hooks cannot be constructed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
+    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A::Agent, E>>> {
+        let progress = self.progress();
+        let Self {
+            algo_backend: AlgoBackendConfig { algo, backend },
+            config,
+            env_builder,
+        } = self;
+        let description = env_builder.env_description()?;
+        let learner = backend.build_learner(&config.learner_builder, &description, config.seed)?;
+        let agent = algo.build_agent(learner, &config, progress.clone());
+        let backend = backend.clone().into();
+        let description: &EnvDescription<E::Tensor> = &description;
+        let policy = &config.learner_builder.policy_config;
+        let obs_normalizer = config
+            .sampler_configuration
+            .build_obs_normalizer(description.observation_space.observation_shape());
+        let sampler = config
+            .sampler_configuration
+            .build_sampler(&env_builder, obs_normalizer.clone())?;
+        let hooks = config.hook_config.build(
+            &env_builder,
+            policy,
+            description,
+            backend,
+            obs_normalizer,
+            progress,
+        )?;
+        Ok(OnPolicyAlgorithm::new(
+            OnPolicyRuntime::new(agent, sampler),
+            hooks,
+        ))
+    }
 }
 
-impl<B, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
+impl<B: BuildLearner, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     /// Sets the maximum PPO epochs performed for each rollout.
     ///
     /// # Arguments
@@ -650,40 +672,6 @@ impl<B, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     pub fn with_clip_range_schedule(mut self, clip_range_schedule: ClipRangeSchedule) -> Self {
         self.algo_backend.algo.clip_range_schedule = clip_range_schedule;
         self
-    }
-}
-
-impl<A, B, E> OnPolicyBuilder<A, B, E>
-where
-    B: BuildLearner,
-    A: BuildAgent<B::Learner>,
-    E: Env,
-{
-    /// Builds the configured on-policy training algorithm.
-    ///
-    /// Move the builder to the training thread before building; the algorithm is not `Send`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the learner, sampler, or lifecycle hooks cannot be constructed.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A::Agent, E>>> {
-        let progress = self.progress();
-        let description = self.env_builder.env_description()?;
-        let learner = self.algo_backend.backend.build_learner(
-            &self.config.learner_builder,
-            &description,
-            self.config.seed,
-        )?;
-        let agent = self
-            .algo_backend
-            .algo
-            .build_agent(learner, &self.config, progress.clone());
-        let backend = self.algo_backend.backend.clone().into();
-        self.finish_build(agent, &description, backend, progress)
     }
 }
 
