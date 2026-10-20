@@ -25,6 +25,12 @@ pub struct AlgoBackendConfig<A, B> {
     pub backend: B,
 }
 
+impl<A, B> AlgoBackendConfig<A, B> {
+    pub fn new(algo: A, backend: B) -> Self {
+        Self { algo, backend }
+    }
+}
+
 /// PPO-specific epoch, clipping, and early-stopping settings.
 #[derive(Serialize, Deserialize)]
 pub struct PPOConfig {
@@ -52,7 +58,7 @@ pub struct A2CConfig;
 
 /// Learning settings shared by PPO and A2C.
 #[derive(Serialize, Deserialize)]
-pub struct AlgoConfig {
+pub struct OnPolicyParams {
     /// Discount factor used for returns.
     pub gamma: f32,
     /// Generalized advantage estimation decay factor.
@@ -63,7 +69,7 @@ pub struct AlgoConfig {
     pub log_progress: bool,
 }
 
-impl Default for AlgoConfig {
+impl Default for OnPolicyParams {
     fn default() -> Self {
         Self {
             gamma: 0.98,

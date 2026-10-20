@@ -12,7 +12,7 @@ pub(crate) mod sampler;
 
 use std::num::NonZeroUsize;
 
-pub use algorithm::{A2CConfig, AlgoBackendConfig, AlgoConfig, BuildAgent, PPOConfig};
+pub use algorithm::{A2CConfig, AlgoBackendConfig, BuildAgent, OnPolicyParams, PPOConfig};
 pub use learner::BuildLearner;
 use networks::NetworkConfig;
 pub use on_policy_hook::TrainingArtifactsConfig;
@@ -59,7 +59,7 @@ pub type A2CBurn = A2C<BurnPolicyValueLearner, A2CLearningHook>;
 #[derive(Default, Serialize, Deserialize)]
 pub struct OnPolicyConfig {
     /// Discounting, minibatch size, and progress logging.
-    pub algo_config: AlgoConfig,
+    pub algo_config: OnPolicyParams,
     /// Optional seed applied when constructing the algorithm.
     pub seed: Option<u64>,
     /// Training limits, evaluation, and artifact output.
@@ -91,19 +91,6 @@ pub struct OnPolicyBuilder<A: BuildAgent<B::Learner>, B: BuildLearner, E: Env + 
 }
 
 impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E> {
-    fn configured<EB: EnvBuilder<Env = E>>(
-        env_builder: EB,
-        n_envs: usize,
-        algo_backend: AlgoBackendConfig<A, B>,
-    ) -> Result<Self> {
-        let env_builder = EnvBuilderType::homogeneous(env_builder, n_envs)?;
-        Ok(Self::from_config(
-            OnPolicyConfig::default(),
-            algo_backend,
-            env_builder,
-        ))
-    }
-
     /// Combines serializable settings with runtime environment factories.
     /// Environment spaces are resolved when the algorithm is built.
     ///
@@ -695,14 +682,14 @@ impl<E: Env> PPOBuilder<E> {
     ///
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
-        Self::configured(
+        let env_builder = env_builder;
+        let algo_backend = AlgoBackendConfig::new(PPOConfig::default(), CandleDevice::Cpu);
+        let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
+        Ok(OnPolicyBuilder::from_config(
+            OnPolicyConfig::default(),
+            algo_backend,
             env_builder,
-            num_envs,
-            AlgoBackendConfig {
-                algo: PPOConfig::default(),
-                backend: CandleDevice::Cpu,
-            },
-        )
+        ))
     }
 }
 
@@ -720,14 +707,14 @@ impl<E: Env> A2CBuilder<E> {
     ///
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
-        Self::configured(
+        let env_builder = env_builder;
+        let algo_backend = AlgoBackendConfig::new(A2CConfig, CandleDevice::Cpu);
+        let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
+        Ok(OnPolicyBuilder::from_config(
+            OnPolicyConfig::default(),
+            algo_backend,
             env_builder,
-            num_envs,
-            AlgoBackendConfig {
-                algo: A2CConfig,
-                backend: CandleDevice::Cpu,
-            },
-        )
+        ))
     }
 }
 
