@@ -4,9 +4,9 @@ use std::{num::NonZeroUsize, path::Path};
 
 use anyhow::{Context, ensure};
 use r2l::{
-    AdamWConfig, BackendConfig, ClipRangeSchedule, GradientClippingConfig, LearningRateSchedule,
-    ObsNormalizerConfig, OnPolicyConfig, OnPolicyRecipe, OptimizerConfig, PPOConfig,
-    RewardNormalizerConfig, SdeConfig, TrainingArtifactsConfig, TrainingLimit,
+    AdamWConfig, AlgorithmConfig, BackendConfig, ClipRangeSchedule, GradientClippingConfig,
+    LearningRateSchedule, ObsNormalizerConfig, OnPolicyConfig, OnPolicyRecipe, OptimizerConfig,
+    PPOConfig, RewardNormalizerConfig, SdeConfig, TrainingArtifactsConfig, TrainingLimit,
 };
 use r2l_benchmark_task::R2lTask;
 use serde::{Deserialize, Deserializer, de};
@@ -179,9 +179,9 @@ impl RlZooEnvironmentConfig {
             seed: Some(0),
             ..Default::default()
         };
-        config.algo_config.gamma = self.gamma;
-        config.algo_config.lambda = self.gae_lambda;
-        config.algo_config.sample_size = sample_size;
+        config.on_policy_params.gamma = self.gamma;
+        config.on_policy_params.lambda = self.gae_lambda;
+        config.on_policy_params.sample_size = sample_size;
         config.hook_config.training_limit = TrainingLimit::TotalStepBound {
             total_steps: n_timesteps,
         };
@@ -221,11 +221,11 @@ impl RlZooEnvironmentConfig {
         Ok(R2lTask {
             recipe: OnPolicyRecipe {
                 backend,
-                algo: PPOConfig {
+                algo: AlgorithmConfig::PPO(PPOConfig {
                     total_epochs,
                     clip_range_schedule: self.clip_range.into_clip_range_schedule(),
                     ..Default::default()
-                },
+                }),
                 config,
             },
             env_name,

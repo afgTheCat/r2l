@@ -12,14 +12,14 @@ pub(crate) mod sampler;
 
 use std::num::NonZeroUsize;
 
-pub use algorithm::{A2CConfig, BuildAgent, OnPolicyParams, PPOConfig};
+pub use algorithm::{A2CConfig, AlgorithmConfig, BuildAgent, OnPolicyParams, PPOConfig};
 pub use learner::BuildLearner;
 use networks::NetworkConfig;
 pub use on_policy_hook::TrainingArtifactsConfig;
 pub use optimizer::{AdamWConfig, GradientClippingConfig, LearningRateSchedule, OptimizerConfig};
 pub use policy::PolicyBuilder;
 use r2l_agents::on_policy_algorithms::{a2c::A2C, ppo::PPO};
-use r2l_core::error::Result;
+use r2l_core::error::{Error, Result};
 use r2l_core::{
     env::{Env, EnvBuilder, EnvBuilderType, EnvDescription},
     models::ActivationFunction,
@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
 use crate::{
-    OnPolicyHooks, TrainingLimit,
+    BackendConfig, OnPolicyHooks, TrainingLimit,
     builders::{
         learner::{LearnerConfig, LearningHookConfig},
         on_policy_hook::OnPolicyHookConfig,
@@ -59,7 +59,7 @@ pub type A2CBurn = A2C<BurnPolicyValueLearner, A2CLearningHook>;
 #[derive(Default, Serialize, Deserialize)]
 pub struct OnPolicyConfig {
     /// Discounting, minibatch size, and progress logging.
-    pub algo_config: OnPolicyParams,
+    pub on_policy_params: OnPolicyParams,
     /// Optional seed applied when constructing the algorithm.
     pub seed: Option<u64>,
     /// Training limits, evaluation, and artifact output.
@@ -74,27 +74,37 @@ pub struct OnPolicyConfig {
 
 /// Serializable construction recipe, independent of runtime environment factories.
 #[derive(Serialize, Deserialize)]
-pub struct OnPolicyRecipe<A, B> {
+pub struct OnPolicyRecipe {
     /// Algorithm-specific settings.
-    pub algo: A,
-    /// Concrete backend settings or a runtime backend selection.
-    pub backend: B,
+    pub algo: AlgorithmConfig,
+    /// Backend to initialize for training.
+    pub backend: BackendConfig,
     /// Shared on-policy training settings.
     pub config: OnPolicyConfig,
 }
 
-impl<A, B> OnPolicyRecipe<A, B> {
-    /// Replaces the backend while retaining all training settings.
+impl OnPolicyRecipe {
+    /// Converts the recipe into a builder for the requested algorithm and backend types.
     ///
     /// # Arguments
     ///
-    /// * `backend` - Backend configuration to use in the returned recipe.
-    pub fn with_backend<B2>(self, backend: B2) -> OnPolicyRecipe<A, B2> {
-        OnPolicyRecipe {
-            algo: self.algo,
-            backend,
-            config: self.config,
-        }
+    /// * `env_builder` - Environment factories used for training and evaluation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the recipe's algorithm or backend does not match the requested types.
+    pub fn to_builder<
+        E: Env,
+        B: TryFrom<BackendConfig, Error = Error> + BuildLearner,
+        A: TryFrom<AlgorithmConfig, Error = Error> + BuildAgent<B::Learner>,
+    >(
+        self,
+        env_builder: EnvBuilderType<E>,
+    ) -> Result<OnPolicyBuilder<A, B, E>> {
+        let backend = B::try_from(self.backend)?;
+        let algo = A::try_from(self.algo)?;
+        let builder = OnPolicyBuilder::from_config(algo, backend, self.config, env_builder);
+        Ok(builder)
     }
 }
 
@@ -111,7 +121,9 @@ impl<A, B> OnPolicyRecipe<A, B> {
 /// decay and a learning rate of `3e-4`.
 #[must_use]
 pub struct OnPolicyBuilder<A: BuildAgent<B::Learner>, B: BuildLearner, E: Env + 'static> {
-    pub(crate) recipe: OnPolicyRecipe<A, B>,
+    pub(crate) algo: A,
+    pub(crate) backend: B,
+    pub(crate) config: OnPolicyConfig,
     pub(crate) env_builder: EnvBuilderType<E>,
 }
 
@@ -121,11 +133,20 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// # Arguments
     ///
-    /// * `recipe` - Algorithm, backend, and shared training settings.
+    /// * `algo` - Algorithm-specific settings.
+    /// * `backend` - Backend configuration used to construct the learner.
+    /// * `config` - Shared on-policy training settings.
     /// * `env_builder` - Validated environment factories used for training and evaluation.
-    pub fn from_recipe(recipe: OnPolicyRecipe<A, B>, env_builder: EnvBuilderType<E>) -> Self {
+    pub fn from_config(
+        algo: A,
+        backend: B,
+        config: OnPolicyConfig,
+        env_builder: EnvBuilderType<E>,
+    ) -> Self {
         Self {
-            recipe,
+            algo,
+            backend,
+            config,
             env_builder,
         }
     }
@@ -136,8 +157,8 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
 
     fn progress(&self) -> SharedTrainingProgress {
         TrainingProgress::shared(
-            self.recipe.config.hook_config.training_limit,
-            self.recipe.config.sampler_configuration.rollout_mode,
+            self.config.hook_config.training_limit,
+            self.config.sampler_configuration.rollout_mode,
             self.n_envs(),
         )
     }
@@ -152,7 +173,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
         mut self,
         config: impl Into<Option<TrainingArtifactsConfig>>,
     ) -> Self {
-        self.recipe.config.hook_config.training_artifacts = config.into();
+        self.config.hook_config.training_artifacts = config.into();
         self
     }
 
@@ -162,7 +183,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `training_limit` - The rollout or sampled-step limit for the training run.
     pub fn with_training_limit(mut self, training_limit: TrainingLimit) -> Self {
-        self.recipe.config.hook_config.training_limit = training_limit;
+        self.config.hook_config.training_limit = training_limit;
         self
     }
 
@@ -186,7 +207,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
             avg_reward_threshold.is_none_or(f32::is_finite),
             "average reward threshold must be finite"
         );
-        self.recipe.config.hook_config.avg_reward_threshold = avg_reward_threshold;
+        self.config.hook_config.avg_reward_threshold = avg_reward_threshold;
         self
     }
 
@@ -202,8 +223,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
         mut self,
         learning_rate_schedule: LearningRateSchedule,
     ) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| {
@@ -219,7 +239,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// * `seed` - Seed used to initialize the random number generators, or `None` to
     ///   clear the configured seed.
     pub fn with_seed(mut self, seed: Option<u64>) -> Self {
-        self.recipe.config.seed = seed;
+        self.config.seed = seed;
         self
     }
 
@@ -229,7 +249,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `execution_mode` - How sampler environment workers should be executed.
     pub fn with_execution_mode(mut self, execution_mode: SamplerExecutionMode) -> Self {
-        self.recipe.config.sampler_configuration.execution_mode = execution_mode;
+        self.config.sampler_configuration.execution_mode = execution_mode;
         self
     }
 
@@ -240,7 +260,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `network` - Hidden architecture; observation shape and action-space outputs are inferred.
     pub fn with_policy_network(mut self, network: NetworkConfig) -> Self {
-        self.recipe.config.learner_builder.policy_config.network = network;
+        self.config.learner_builder.policy_config.network = network;
         self
     }
 
@@ -251,7 +271,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `network` - Hidden architecture; observation shape is inferred and output width is one.
     pub fn with_value_network(mut self, network: NetworkConfig) -> Self {
-        self.recipe.config.learner_builder.value_network = network;
+        self.config.learner_builder.value_network = network;
         self
     }
 
@@ -261,8 +281,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `policy_hidden_layers` - Dense hidden-layer widths, including the dense layers after a CNN.
     pub fn with_policy_hidden_layers(mut self, policy_hidden_layers: Vec<usize>) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .policy_config
             .network
@@ -277,15 +296,13 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `activation_function` - Activation function applied by hidden layers.
     pub fn with_activation_function(mut self, activation_function: ActivationFunction) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .policy_config
             .network
             .mlp_config_mut()
             .activation = activation_function;
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .value_network
             .mlp_config_mut()
@@ -299,11 +316,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `log_std_init` - Initial logarithm of the action distribution's standard deviation.
     pub fn with_log_std_init(mut self, log_std_init: f32) -> Self {
-        self.recipe
-            .config
-            .learner_builder
-            .policy_config
-            .log_std_init = log_std_init;
+        self.config.learner_builder.policy_config.log_std_init = log_std_init;
         self
     }
 
@@ -317,7 +330,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `config` - Enables or disables gSDE and controls noise refreshes within a rollout.
     pub fn with_sde(mut self, config: crate::SdeConfig) -> Self {
-        self.recipe.config.learner_builder.policy_config.sde = config;
+        self.config.learner_builder.policy_config.sde = config;
         self
     }
 
@@ -336,8 +349,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `beta1` - First-moment exponential decay coefficient.
     pub fn with_beta1(mut self, beta1: f64) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| config.beta1 = beta1);
@@ -350,8 +362,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `beta2` - Second-moment exponential decay coefficient.
     pub fn with_beta2(mut self, beta2: f64) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| config.beta2 = beta2);
@@ -364,8 +375,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `epsilon` - Small value added to the optimizer denominator for numerical stability.
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| config.eps = epsilon);
@@ -378,8 +388,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `weight_decay` - Decoupled weight-decay coefficient.
     pub fn with_weight_decay(mut self, weight_decay: f64) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| config.weight_decay = weight_decay);
@@ -395,7 +404,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `config` - Joint or split Adam optimizers, including schedules and gradient clipping.
     pub fn with_optimizer(mut self, config: OptimizerConfig) -> Self {
-        self.recipe.config.learner_builder.optimizer = config;
+        self.config.learner_builder.optimizer = config;
         self
     }
 
@@ -405,8 +414,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `value_hidden_layers` - Dense hidden-layer widths, including the dense layers after a CNN.
     pub fn with_value_hidden_layers(mut self, value_hidden_layers: Vec<usize>) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .value_network
             .mlp_config_mut()
@@ -420,7 +428,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `normalize_advantage` - Whether to normalize advantages before optimizer updates.
     pub fn with_normalize_advantage(mut self, normalize_advantage: bool) -> Self {
-        self.recipe.config.learning_hook.normalize_advantage = normalize_advantage;
+        self.config.learning_hook.normalize_advantage = normalize_advantage;
         self
     }
 
@@ -430,7 +438,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `entropy_coeff` - Multiplier applied to the entropy term.
     pub fn with_entropy_coefficient(mut self, entropy_coeff: f32) -> Self {
-        self.recipe.config.learning_hook.entropy_coeff = entropy_coeff;
+        self.config.learning_hook.entropy_coeff = entropy_coeff;
         self
     }
 
@@ -440,7 +448,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `vf_coeff` - Value-loss multiplier; `1.0` uses the unscaled loss.
     pub fn with_value_loss_coefficient(mut self, vf_coeff: f32) -> Self {
-        self.recipe.config.learning_hook.vf_coeff = vf_coeff;
+        self.config.learning_hook.vf_coeff = vf_coeff;
         self
     }
 
@@ -454,8 +462,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `gradient_clipping` - Clipping mode; `Disabled` clears the optimizer's clipping.
     pub fn with_gradient_clipping(mut self, gradient_clipping: GradientClippingConfig) -> Self {
-        self.recipe
-            .config
+        self.config
             .learner_builder
             .optimizer
             .for_each_mut(|config| {
@@ -470,7 +477,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `log_progress` - Whether to print training progress.
     pub fn with_log_progress(mut self, log_progress: bool) -> Self {
-        self.recipe.config.algo_config.log_progress = log_progress;
+        self.config.on_policy_params.log_progress = log_progress;
         self
     }
 
@@ -480,7 +487,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `gamma` - Discount factor used to compute returns.
     pub fn with_gamma(mut self, gamma: f32) -> Self {
-        self.recipe.config.algo_config.gamma = gamma;
+        self.config.on_policy_params.gamma = gamma;
         self
     }
 
@@ -490,7 +497,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `lambda` - Bias-variance tradeoff used by generalized advantage estimation.
     pub fn with_lambda(mut self, lambda: f32) -> Self {
-        self.recipe.config.algo_config.lambda = lambda;
+        self.config.on_policy_params.lambda = lambda;
         self
     }
 
@@ -506,7 +513,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     pub fn with_sample_size(mut self, sample_size: usize) -> Self {
         let sample_size =
             NonZeroUsize::new(sample_size).expect("sample size must be greater than zero");
-        self.recipe.config.algo_config.sample_size = sample_size;
+        self.config.on_policy_params.sample_size = sample_size;
         self
     }
 
@@ -535,7 +542,9 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
         A: BuildAgent<B2::Learner>,
     {
         OnPolicyBuilder {
-            recipe: self.recipe.with_backend(backend),
+            algo: self.algo,
+            backend,
+            config: self.config,
             env_builder: self.env_builder,
         }
     }
@@ -550,7 +559,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// Panics if `rollout_steps` is zero.
     pub fn with_rollout_steps(mut self, rollout_steps: usize) -> Self {
-        self.recipe.config.sampler_configuration.rollout_mode = RolloutMode::StepBound {
+        self.config.sampler_configuration.rollout_mode = RolloutMode::StepBound {
             n_steps: NonZeroUsize::new(rollout_steps)
                 .expect("rollout steps must be greater than zero"),
         };
@@ -565,7 +574,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// * `config` - Whether to normalize rewards, with the discount factor and clipping limit
     ///   used when enabled.
     pub fn with_reward_normalizer(mut self, config: RewardNormalizerConfig) -> Self {
-        self.recipe.config.sampler_configuration.reward_normalizer = config;
+        self.config.sampler_configuration.reward_normalizer = config;
         self
     }
 
@@ -578,7 +587,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// * `config` - Whether to normalize observations and the optional absolute clipping limit.
     pub fn with_observation_normalizer(mut self, config: ObsNormalizerConfig) -> Self {
-        self.recipe.config.sampler_configuration.obs_normalizer = config;
+        self.config.sampler_configuration.obs_normalizer = config;
         self
     }
 
@@ -593,7 +602,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     ///
     /// Panics if `rollout_episodes` is zero.
     pub fn with_rollout_episodes(mut self, rollout_episodes: usize) -> Self {
-        self.recipe.config.sampler_configuration.rollout_mode = RolloutMode::EpisodeBound {
+        self.config.sampler_configuration.rollout_mode = RolloutMode::EpisodeBound {
             n_episodes: NonZeroUsize::new(rollout_episodes)
                 .expect("rollout episodes must be greater than zero"),
         };
@@ -614,12 +623,9 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A::Agent, E>>> {
         let progress = self.progress();
         let Self {
-            recipe:
-                OnPolicyRecipe {
-                    algo,
-                    backend,
-                    config,
-                },
+            algo,
+            backend,
+            config,
             env_builder,
         } = self;
         let description = env_builder.env_description()?;
@@ -660,7 +666,7 @@ impl<B: BuildLearner, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     ///
     /// Panics if `total_epochs` is zero.
     pub fn with_total_epochs(mut self, total_epochs: usize) -> Self {
-        self.recipe.algo.total_epochs =
+        self.algo.total_epochs =
             NonZeroUsize::new(total_epochs).expect("total epochs must be greater than zero");
         self
     }
@@ -671,7 +677,7 @@ impl<B: BuildLearner, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     ///
     /// * `target_kl` - KL-divergence threshold, or `None` to disable early stopping.
     pub fn with_target_kl(mut self, target_kl: Option<f32>) -> Self {
-        self.recipe.algo.target_kl = target_kl;
+        self.algo.target_kl = target_kl;
         self
     }
 
@@ -690,7 +696,7 @@ impl<B: BuildLearner, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
     ///
     /// * `clip_range_schedule` - Schedule applied to the clipping range as training progresses.
     pub fn with_clip_range_schedule(mut self, clip_range_schedule: ClipRangeSchedule) -> Self {
-        self.recipe.algo.clip_range_schedule = clip_range_schedule;
+        self.algo.clip_range_schedule = clip_range_schedule;
         self
     }
 }
@@ -715,13 +721,13 @@ impl<E: Env> PPOBuilder<E> {
     ///
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
-        let recipe = OnPolicyRecipe {
-            algo: PPOConfig::default(),
-            backend: CandleDevice::Cpu,
-            config: OnPolicyConfig::default(),
-        };
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
-        Ok(OnPolicyBuilder::from_recipe(recipe, env_builder))
+        Ok(OnPolicyBuilder::from_config(
+            PPOConfig::default(),
+            CandleDevice::Cpu,
+            OnPolicyConfig::default(),
+            env_builder,
+        ))
     }
 }
 
@@ -739,13 +745,13 @@ impl<E: Env> A2CBuilder<E> {
     ///
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
-        let recipe = OnPolicyRecipe {
-            algo: A2CConfig,
-            backend: CandleDevice::Cpu,
-            config: OnPolicyConfig::default(),
-        };
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
-        Ok(OnPolicyBuilder::from_recipe(recipe, env_builder))
+        Ok(OnPolicyBuilder::from_config(
+            A2CConfig,
+            CandleDevice::Cpu,
+            OnPolicyConfig::default(),
+            env_builder,
+        ))
     }
 }
 

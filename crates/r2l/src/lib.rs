@@ -69,13 +69,15 @@ mod evaluator;
 mod hooks;
 mod inference;
 mod snapshot;
+mod snapshot2;
 mod utils;
 
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
 pub use builders::{
-    A2CBuilder, A2CBurn, A2CCandle, AdamWConfig, GradientClippingConfig, LearningRateSchedule,
-    ObsNormalizerConfig, OnPolicyBuilder, OnPolicyConfig, OnPolicyRecipe, OptimizerConfig,
-    PPOBuilder, PPOBurn, PPOCandle, PPOConfig, RewardNormalizerConfig, TrainingArtifactsConfig,
+    A2CBuilder, A2CBurn, A2CCandle, A2CConfig, AdamWConfig, AlgorithmConfig,
+    GradientClippingConfig, LearningRateSchedule, ObsNormalizerConfig, OnPolicyBuilder,
+    OnPolicyConfig, OnPolicyRecipe, OptimizerConfig, PPOBuilder, PPOBurn, PPOCandle, PPOConfig,
+    RewardNormalizerConfig, TrainingArtifactsConfig,
 };
 pub use evaluator::EvaluationSettings;
 pub use hooks::learning::stats::{A2CMinibatchStats, A2CRolloutStats};

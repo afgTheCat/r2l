@@ -16,9 +16,9 @@ use r2l_distributions::learning_modules::burn_lm::PolicyValueLearnerSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    OnPolicyBuilder, OnPolicyHooks, PPOBuilder, PPOBurn,
+    AlgorithmConfig, BackendConfig, OnPolicyConfig, OnPolicyHooks, PPOBuilder, PPOBurn,
     backend::BurnBackendConfig,
-    builders::{OnPolicyRecipe, PPOConfig},
+    builders::OnPolicyRecipe,
     constants::{ACTOR_FILE, NORMALIZER_FILE},
     hooks::{on_policy::evaluation::ScheduledEvaluator, progress::TrainingCounters},
     utils::RewardNormalizer,
@@ -28,8 +28,15 @@ const BUILDER_FILE: &str = "builder.yaml";
 const STATE_FILE: &str = "state.yaml";
 const LEARNER_FILE: &str = "learner.bpk";
 
+#[derive(Serialize)]
+struct RecipeRef<'a> {
+    algo: AlgorithmConfig,
+    backend: BackendConfig,
+    config: &'a OnPolicyConfig,
+}
+
 #[derive(Serialize, Deserialize)]
-struct SnapshotRecipe<R = OnPolicyRecipe<PPOConfig, BurnBackendConfig>> {
+struct SnapshotRecipe<R = OnPolicyRecipe> {
     version: u32,
     agent: String,
     recipe: R,
@@ -85,7 +92,11 @@ impl SnapshotAlgo {
         let recipe = SnapshotRecipe {
             version: 1,
             agent: "ppo_burn".to_owned(),
-            recipe: &builder.recipe,
+            recipe: RecipeRef {
+                algo: AlgorithmConfig::PPO(builder.algo.clone()),
+                backend: builder.backend.into(),
+                config: &builder.config,
+            },
             n_envs: builder.env_builder.num_envs(),
             description: EnvDescription::new(
                 description.observation_space.convert()?,
@@ -128,7 +139,7 @@ impl SnapshotAlgo {
                 "environment spaces differ from the snapshot",
             ));
         }
-        Ok(OnPolicyBuilder::from_recipe(recipe.recipe, env_builder))
+        recipe.recipe.to_builder(env_builder)
     }
 
     /// Loads the saved Burn model and optimizer records.
@@ -269,7 +280,11 @@ impl SnapshotAlgo {
 
     fn read_builder(&self) -> Result<SnapshotRecipe> {
         let recipe: SnapshotRecipe = self.read_yaml(BUILDER_FILE)?;
-        if recipe.version != 1 || recipe.agent != "ppo_burn" {
+        if recipe.version != 1
+            || recipe.agent != "ppo_burn"
+            || !matches!(recipe.recipe.algo, AlgorithmConfig::PPO(_))
+            || !matches!(recipe.recipe.backend, BackendConfig::Burn(_))
+        {
             return Err(Error::invalid_state(
                 "read snapshot",
                 "unsupported snapshot version or agent",

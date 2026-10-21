@@ -63,6 +63,28 @@ impl From<BurnBackendConfig> for BackendConfig {
     }
 }
 
+impl TryFrom<BackendConfig> for CandleDevice {
+    type Error = Error;
+
+    fn try_from(value: BackendConfig) -> Result<Self, Self::Error> {
+        match value {
+            BackendConfig::Candle(config) => Ok(config),
+            BackendConfig::Burn(_) => Err(Error::invalid_parameter("backend", "Candle", "Burn")),
+        }
+    }
+}
+
+impl TryFrom<BackendConfig> for BurnBackendConfig {
+    type Error = Error;
+
+    fn try_from(value: BackendConfig) -> Result<Self, Self::Error> {
+        match value {
+            BackendConfig::Burn(config) => Ok(config),
+            BackendConfig::Candle(_) => Err(Error::invalid_parameter("backend", "Burn", "Candle")),
+        }
+    }
+}
+
 impl Default for BackendConfig {
     fn default() -> Self {
         Self::Candle(CandleDevice::Cpu)
