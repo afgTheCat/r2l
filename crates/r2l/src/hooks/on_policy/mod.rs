@@ -18,6 +18,7 @@ use self::{
     timing::{Phase, TimingRecorder},
 };
 use super::progress::SharedTrainingProgress;
+use crate::{EvaluationSettings, TrainingArtifactsConfig};
 
 macro_rules! try_or_break {
     ($hooks:expr, $result:expr) => {
@@ -30,11 +31,11 @@ macro_rules! try_or_break {
 
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<A: Agent, S: Sampler, E: Env<Tensor = S::Tensor> + 'static> {
-    timing_recorder: TimingRecorder,
+    pub(crate) timing_recorder: TimingRecorder,
     pub(crate) progress: SharedTrainingProgress,
     pub(crate) evaluator: ScheduledEvaluator<E>,
-    command_handler: OnPolicyCommandHandler,
-    error: Option<Error>,
+    pub(crate) command_handler: OnPolicyCommandHandler,
+    pub(crate) error: Option<Error>,
     _phantom: PhantomData<(A, S)>,
 }
 
@@ -77,6 +78,28 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
     fn break_with_error(&mut self, error: Error) -> HookResult {
         self.error.get_or_insert(error);
         HookResult::Break
+    }
+
+    pub(crate) fn training_artifacts_config(&self) -> Option<TrainingArtifactsConfig> {
+        let training_timings = self.timing_recorder.is_enabled();
+        let inference_artifacts = self.evaluator.inference_artifacts();
+        let evaluation_results = self.evaluator.evaluation_result();
+        if training_timings || inference_artifacts || evaluation_results {
+            let evaluation_settings = EvaluationSettings {
+                episodes_per_evaluation: todo!(),
+                evaluation_execution_mode: todo!(),
+                rollouts_per_evaluation: todo!(),
+            };
+            Some(TrainingArtifactsConfig {
+                training_timings,
+                inference_artifacts,
+                evaluation_results,
+                output_dir: todo!(),
+                evaluation_settings,
+            })
+        } else {
+            None
+        }
     }
 }
 

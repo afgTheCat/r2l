@@ -4,7 +4,6 @@ use r2l_agents::on_policy_algorithms::{
     a2c::{A2C, A2CParams},
     ppo::{PPO, PPOParams},
 };
-use r2l_core::error::Error;
 use r2l_core::on_policy::{algorithm::Agent, learning_module::OnPolicyLearner};
 use serde::{Deserialize, Serialize};
 
@@ -41,37 +40,6 @@ impl Default for PPOConfig {
 /// Selects A2C, which uses only the shared on-policy learning settings.
 #[derive(Default, Serialize, Deserialize)]
 pub struct A2CConfig;
-
-/// Selects the algorithm and its algorithm-specific settings.
-#[derive(Serialize, Deserialize)]
-pub enum AlgorithmConfig {
-    /// Proximal policy optimization.
-    PPO(PPOConfig),
-    /// Advantage actor-critic.
-    A2C(A2CConfig),
-}
-
-impl TryFrom<AlgorithmConfig> for PPOConfig {
-    type Error = Error;
-
-    fn try_from(value: AlgorithmConfig) -> Result<Self, Self::Error> {
-        match value {
-            AlgorithmConfig::PPO(config) => Ok(config),
-            AlgorithmConfig::A2C(_) => Err(Error::invalid_parameter("algorithm", "PPO", "A2C")),
-        }
-    }
-}
-
-impl TryFrom<AlgorithmConfig> for A2CConfig {
-    type Error = Error;
-
-    fn try_from(value: AlgorithmConfig) -> Result<Self, Self::Error> {
-        match value {
-            AlgorithmConfig::A2C(config) => Ok(config),
-            AlgorithmConfig::PPO(_) => Err(Error::invalid_parameter("algorithm", "A2C", "PPO")),
-        }
-    }
-}
 
 /// Learning settings shared by PPO and A2C.
 #[derive(Serialize, Deserialize)]

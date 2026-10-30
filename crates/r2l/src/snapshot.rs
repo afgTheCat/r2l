@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     AlgorithmConfig, BackendConfig, OnPolicyConfig, OnPolicyHooks, PPOBuilder, PPOBurn,
     backend::BurnBackendConfig,
-    builders::OnPolicyRecipe,
     constants::{ACTOR_FILE, NORMALIZER_FILE},
     hooks::{on_policy::evaluation::ScheduledEvaluator, progress::TrainingCounters},
+    recipe::OnPolicyRecipe,
     utils::RewardNormalizer,
 };
 

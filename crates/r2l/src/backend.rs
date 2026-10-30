@@ -126,3 +126,8 @@ impl Backend {
         Ok(())
     }
 }
+
+pub trait SupportedBackend: TryFrom<BackendConfig> + TryInto<BackendConfig> {}
+
+impl SupportedBackend for CandleDevice {}
+// impl SupportedBackend for BurnDevice {}

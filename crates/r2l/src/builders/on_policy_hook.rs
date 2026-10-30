@@ -15,10 +15,10 @@ use super::policy::PolicyBuilder;
 use crate::{
     EvaluationSettings, OnPolicyTrainingHooks, TrainingLimit,
     backend::BackendConfig,
-    evaluator::{BestPolicyEvaluator, EvaluationSampler},
     hooks::{
         on_policy::{
-            commands::OnPolicyCommandHandler, evaluation::ScheduledEvaluator,
+            commands::OnPolicyCommandHandler,
+            evaluation::{BestPolicyEvaluator, EvaluationSampler, ScheduledEvaluator},
             timing::TimingRecorder,
         },
         progress::SharedTrainingProgress,
@@ -148,6 +148,8 @@ impl OnPolicyHookConfig {
             } else {
                 InferenceObservationMode::Raw
             };
+            // TODO: ehm, are we sure about this? We create an InferenceConfig just instantly
+            // conssume it
             InferenceConfig::new(
                 policy.clone(),
                 EnvDescription::new(

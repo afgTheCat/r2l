@@ -65,21 +65,20 @@ pub mod backend;
 pub mod builders;
 mod constants;
 mod csv_artifact;
-mod evaluator;
 mod hooks;
 mod inference;
+mod recipe;
+mod sampeler2;
 mod snapshot;
 mod snapshot2;
 mod utils;
 
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
 pub use builders::{
-    A2CBuilder, A2CBurn, A2CCandle, A2CConfig, AdamWConfig, AlgorithmConfig,
-    GradientClippingConfig, LearningRateSchedule, ObsNormalizerConfig, OnPolicyBuilder,
-    OnPolicyConfig, OnPolicyRecipe, OptimizerConfig, PPOBuilder, PPOBurn, PPOCandle, PPOConfig,
-    RewardNormalizerConfig, TrainingArtifactsConfig,
+    A2CBuilder, A2CBurn, A2CCandle, A2CConfig, AdamWConfig, GradientClippingConfig,
+    LearningRateSchedule, ObsNormalizerConfig, OnPolicyBuilder, OnPolicyConfig, OptimizerConfig,
+    PPOBuilder, PPOBurn, PPOCandle, PPOConfig, RewardNormalizerConfig, TrainingArtifactsConfig,
 };
-pub use evaluator::EvaluationSettings;
 pub use hooks::learning::stats::{A2CMinibatchStats, A2CRolloutStats};
 pub use hooks::learning::stats::{PPOMinibatchStats, PPORolloutStats};
 pub use hooks::learning::{
@@ -88,6 +87,7 @@ pub use hooks::learning::{
 pub use hooks::on_policy::{
     OnPolicyHooks, OnPolicyTrainingHooks,
     commands::{OnPolicyControlEndpoint, OnPolicyControlHandle},
+    evaluation::EvaluationSettings,
 };
 pub use hooks::progress::{SharedTrainingProgress, TrainingLimit, TrainingProgress};
 pub use hooks::sampler::{OnPolicySampler, SamplerHook};
@@ -104,4 +104,5 @@ pub use r2l_distributions::distributions::sde::SdeConfig;
 #[cfg(feature = "gym")]
 pub use r2l_gym::{GymEnv, GymEnvBuilder};
 pub use r2l_sampler::{RolloutMode, RolloutSampler, SamplerExecutionMode};
+pub use recipe::{AlgorithmConfig, OnPolicyRecipe};
 pub use snapshot::SnapshotAlgo;

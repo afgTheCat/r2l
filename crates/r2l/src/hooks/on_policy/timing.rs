@@ -113,6 +113,10 @@ impl TimingRecorder {
         Self::Disabled
     }
 
+    pub(crate) fn is_enabled(&self) -> bool {
+        matches!(self, Self::Enabled(..))
+    }
+
     /// Creates a CSV recorder for training phase durations.
     ///
     /// # Arguments

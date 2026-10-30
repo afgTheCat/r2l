@@ -197,9 +197,9 @@ impl<Module: OnPolicyLearner, Hooks: PPOHook<Module>> PPO<Module, Hooks> {
     /// # Errors
     ///
     /// Returns an error if tensor computation, a hook, or the optimizer update fails.
-    pub fn learn<B: TrajectoryBatch<Module::Tensor>>(&mut self, batches: &[B]) -> Result<()> {
+    pub fn learn<B: TrajectoryBatch<Module::Tensor>>(&mut self, buffers: &[B]) -> Result<()> {
         let (mut advantages, mut returns) = batches_advantages_and_returns(
-            batches,
+            buffers,
             &self.lm,
             self.params.gamma,
             self.params.lambda,
@@ -208,13 +208,13 @@ impl<Module: OnPolicyLearner, Hooks: PPOHook<Module>> PPO<Module, Hooks> {
         r2l_core::return_on_hook_result!(self.hooks.before_learning_hook(
             &mut self.params,
             &mut self.lm,
-            batches,
+            buffers,
             &mut advantages,
             &mut returns
         )?);
         let actor = self.lm.inference_policy();
-        let logps = logps(batches, &actor)?;
-        self.learning_loop(batches, &advantages, &returns, &logps)?;
+        let logps = logps(buffers, &actor)?;
+        self.learning_loop(buffers, &advantages, &returns, &logps)?;
         Ok(())
     }
 }

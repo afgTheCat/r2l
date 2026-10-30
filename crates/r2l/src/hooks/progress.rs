@@ -95,6 +95,10 @@ impl TrainingProgress {
         self.counters.clone()
     }
 
+    pub(crate) fn training_limit(&self) -> TrainingLimit {
+        self.training_limit.clone()
+    }
+
     pub(crate) fn restore_counters(&mut self, counters: TrainingCounters) {
         self.counters = counters;
     }

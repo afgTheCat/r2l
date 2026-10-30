@@ -12,14 +12,14 @@ pub(crate) mod sampler;
 
 use std::num::NonZeroUsize;
 
-pub use algorithm::{A2CConfig, AlgorithmConfig, BuildAgent, OnPolicyParams, PPOConfig};
+pub use algorithm::{A2CConfig, BuildAgent, OnPolicyParams, PPOConfig};
 pub use learner::BuildLearner;
 use networks::NetworkConfig;
 pub use on_policy_hook::TrainingArtifactsConfig;
 pub use optimizer::{AdamWConfig, GradientClippingConfig, LearningRateSchedule, OptimizerConfig};
 pub use policy::PolicyBuilder;
 use r2l_agents::on_policy_algorithms::{a2c::A2C, ppo::PPO};
-use r2l_core::error::{Error, Result};
+use r2l_core::error::Result;
 use r2l_core::{
     env::{Env, EnvBuilder, EnvBuilderType, EnvDescription},
     models::ActivationFunction,
@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
 use crate::{
-    BackendConfig, OnPolicyHooks, TrainingLimit,
+    OnPolicyHooks, TrainingLimit,
     builders::{
         learner::{LearnerConfig, LearningHookConfig},
         on_policy_hook::OnPolicyHookConfig,
@@ -72,42 +72,6 @@ pub struct OnPolicyConfig {
     pub sampler_configuration: SamplerConfiguration,
 }
 
-/// Serializable construction recipe, independent of runtime environment factories.
-#[derive(Serialize, Deserialize)]
-pub struct OnPolicyRecipe {
-    /// Algorithm-specific settings.
-    pub algo: AlgorithmConfig,
-    /// Backend to initialize for training.
-    pub backend: BackendConfig,
-    /// Shared on-policy training settings.
-    pub config: OnPolicyConfig,
-}
-
-impl OnPolicyRecipe {
-    /// Converts the recipe into a builder for the requested algorithm and backend types.
-    ///
-    /// # Arguments
-    ///
-    /// * `env_builder` - Environment factories used for training and evaluation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the recipe's algorithm or backend does not match the requested types.
-    pub fn to_builder<
-        E: Env,
-        B: TryFrom<BackendConfig, Error = Error> + BuildLearner,
-        A: TryFrom<AlgorithmConfig, Error = Error> + BuildAgent<B::Learner>,
-    >(
-        self,
-        env_builder: EnvBuilderType<E>,
-    ) -> Result<OnPolicyBuilder<A, B, E>> {
-        let backend = B::try_from(self.backend)?;
-        let algo = A::try_from(self.algo)?;
-        let builder = OnPolicyBuilder::from_config(algo, backend, self.config, env_builder);
-        Ok(builder)
-    }
-}
-
 /// Configures and builds a complete PPO or A2C training algorithm.
 ///
 /// Start with [`PPOBuilder`] or [`A2CBuilder`]. `A` and `B` identify the algorithm
@@ -137,7 +101,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// * `backend` - Backend configuration used to construct the learner.
     /// * `config` - Shared on-policy training settings.
     /// * `env_builder` - Validated environment factories used for training and evaluation.
-    pub fn from_config(
+    pub fn from_parts(
         algo: A,
         backend: B,
         config: OnPolicyConfig,
@@ -722,7 +686,7 @@ impl<E: Env> PPOBuilder<E> {
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
-        Ok(OnPolicyBuilder::from_config(
+        Ok(OnPolicyBuilder::from_parts(
             PPOConfig::default(),
             CandleDevice::Cpu,
             OnPolicyConfig::default(),
@@ -746,7 +710,7 @@ impl<E: Env> A2CBuilder<E> {
     /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self> {
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
-        Ok(OnPolicyBuilder::from_config(
+        Ok(OnPolicyBuilder::from_parts(
             A2CConfig,
             CandleDevice::Cpu,
             OnPolicyConfig::default(),
