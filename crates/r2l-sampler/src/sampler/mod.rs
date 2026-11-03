@@ -135,7 +135,7 @@ impl<E: Env> PoolWorker for StagedWorker<E> {
     }
 }
 
-struct DirectWorkerPool<E: Env> {
+pub struct DirectWorkerPool<E: Env> {
     buffers: ArrayHandle<TrajectoryBuffer<E::Tensor>>,
     workers: Workers<LocalStateWorker<E>>,
 }
@@ -168,7 +168,7 @@ impl<E: Env + 'static> DirectWorkerPool<E> {
     }
 }
 
-struct StagedWorkerPool<E: Env> {
+pub struct StagedWorkerPool<E: Env> {
     states: ArrayHandle<E::Tensor>,
     workers: Workers<StagedWorker<E>>,
     buffers: Vec<TrajectoryBuffer<E::Tensor>>,
@@ -334,9 +334,13 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
         }
         Ok(())
     }
+
+    pub fn obs_normalizer(&self) -> &Normalizer<E::Tensor> {
+        &self.obs_normalizer
+    }
 }
 
-enum Pool<E: Env> {
+pub enum Pool<E: Env> {
     Direct(DirectWorkerPool<E>),
     Staged(StagedWorkerPool<E>),
 }
@@ -463,6 +467,10 @@ impl<E: Env + 'static> SamplerCore<E> {
                 TrajectoryViews::Staged(trajectory_views)
             }
         }
+    }
+
+    pub fn pool(&self) -> &Pool<E> {
+        &self.pool
     }
 }
 
@@ -611,6 +619,17 @@ impl<H: SamplerHook> RolloutSampler<H> {
             execution_mode,
             obs_normalizer,
         )
+    }
+
+    pub fn sampler_execution_mode(&self) -> SamplerExecutionMode {
+        match self.core.pool {
+            Pool::Direct(_) => SamplerExecutionMode::SingleThreaded,
+            Pool::Staged(_) => SamplerExecutionMode::MultiThreaded,
+        }
+    }
+
+    pub fn core(&self) -> &SamplerCore<H::E> {
+        &self.core
     }
 }
 

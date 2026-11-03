@@ -84,6 +84,7 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
         let training_timings = self.timing_recorder.is_enabled();
         let inference_artifacts = self.evaluator.inference_artifacts();
         let evaluation_results = self.evaluator.evaluation_result();
+        // this is bad, we need to redo this
         if training_timings || inference_artifacts || evaluation_results {
             let evaluation_settings = EvaluationSettings {
                 episodes_per_evaluation: todo!(),

@@ -4,6 +4,7 @@ use burn::{
     grad_clipping::GradientClippingConfig as BurnClipping, optim::AdamWConfig as BurnAdamW,
 };
 use candle_nn::ParamsAdamW;
+use r2l_distributions::learning_modules::burn_lm::PolicyValueOptimizer;
 use serde::{Deserialize, Serialize};
 
 /// Gradient clipping applied by an optimizer before each parameter update.
@@ -140,5 +141,9 @@ impl OptimizerConfig {
             Self::Joint(config) => (config.learning_rate, config.learning_rate),
             Self::Split { policy, value } => (policy.learning_rate, value.learning_rate),
         }
+    }
+
+    pub fn from_policy_value_optimizer(pvo: &PolicyValueOptimizer) -> Self {
+        todo!()
     }
 }

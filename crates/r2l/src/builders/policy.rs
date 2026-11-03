@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 pub struct PolicyBuilder {
     /// Policy network architecture, sized from the environment at build time.
     pub network: NetworkConfig,
+    // TODO: this is also something that I don't know if we should store here. First off, this is
+    // only for continous policies.
     /// Initial log standard deviation for continuous actions.
     pub log_std_init: f32,
     /// State-dependent exploration settings.

@@ -26,7 +26,7 @@ use self::{
     stats::{A2CMinibatchStats, A2CRolloutStats, PPORolloutStats},
 };
 use super::progress::SharedTrainingProgress;
-use crate::LearningRateSchedule;
+use crate::{LearningRateSchedule, builders::learner::LearningHookConfig};
 
 /// Policy-ratio clipping range applied over the progress of PPO training.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -117,6 +117,10 @@ pub type PPOLearningHook = LearningHook<PPOSettings>;
 pub type A2CLearningHook = LearningHook<A2CSettings>;
 
 impl<A> LearningHook<A> {
+    pub fn learning_hook_config(&self) -> LearningHookConfig {
+        todo!()
+    }
+
     fn prepare_learning<M: OnPolicyLearner>(
         &self,
         module: &mut M,

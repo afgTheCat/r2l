@@ -60,6 +60,7 @@ pub type A2CBurn = A2C<BurnPolicyValueLearner, A2CLearningHook>;
 pub struct OnPolicyConfig {
     /// Discounting, minibatch size, and progress logging.
     pub on_policy_params: OnPolicyParams,
+    // TODO: not sure if we should have this here.
     /// Optional seed applied when constructing the algorithm.
     pub seed: Option<u64>,
     /// Training limits, evaluation, and artifact output.

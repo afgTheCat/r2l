@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use candle_core::op::Op;
 // I think we should move this to a different crate eventually
 use itertools::izip;
 use serde::{Deserialize, Serialize};
@@ -68,15 +69,6 @@ pub struct Normalizer<T: R2lTensor> {
 }
 
 /// Serializable snapshot of a normalizer's statistics and optional clipping limit.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct NormalizerSnapshot {
-    normalizer_mode: NormalizerMode,
-    obs_shape: Shape,
-    mean: Vec<f32>,
-    var: Vec<f32>,
-    count: f32,
-    clip: Option<f32>,
-}
 
 impl<T: R2lTensor> Normalizer<T> {
     /// Returns a handle to the same statistics using `normalizer_mode`.
@@ -186,6 +178,21 @@ impl<T: R2lTensor> Normalizer<T> {
             clip: inner.clip,
         })
     }
+
+    pub fn clip(&self) -> Option<f32> {
+        let inner = self.inner.0.lock().unwrap();
+        inner.clip
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NormalizerSnapshot {
+    normalizer_mode: NormalizerMode,
+    obs_shape: Shape,
+    mean: Vec<f32>,
+    var: Vec<f32>,
+    count: f32,
+    clip: Option<f32>,
 }
 
 impl NormalizerSnapshot {

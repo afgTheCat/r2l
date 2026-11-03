@@ -123,4 +123,8 @@ impl NetworkKind {
             details,
         )
     }
+
+    pub fn network_config(&self) -> NetworkConfig {
+        todo!()
+    }
 }

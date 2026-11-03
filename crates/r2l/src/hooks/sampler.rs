@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 use r2l_core::env::Env;
 use r2l_sampler::{RolloutMode, SamplerCore, SamplerHook as SamplerHookTrait, SamplerHookResult};
 
-use crate::utils::RewardNormalizer;
+use crate::{RewardNormalizerConfig, utils::RewardNormalizer};
 
 enum Phase {
     Collect,
@@ -34,6 +34,20 @@ impl<E: Env> SamplerHook<E> {
             reward_normalizer,
             phase: Phase::Collect,
             _p: PhantomData,
+        }
+    }
+
+    pub fn rollout_mode(&self) -> RolloutMode {
+        self.rollout_mode
+    }
+
+    pub fn reward_normalizer(&self) -> RewardNormalizerConfig {
+        match &self.reward_normalizer {
+            None => RewardNormalizerConfig::Disabled,
+            Some(reward_normalizer) => RewardNormalizerConfig::Enabled {
+                gamma: reward_normalizer.gamma(),
+                clip_reward: reward_normalizer.clip_reward(),
+            },
         }
     }
 }

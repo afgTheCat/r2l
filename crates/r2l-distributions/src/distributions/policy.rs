@@ -3,6 +3,7 @@ use r2l_core::{
     env::Space,
     error::{Error, Result},
     models::Actor,
+    networks::NetworkConfig,
     tensor::{DistributionTensor, R2lTensor},
 };
 
@@ -11,7 +12,7 @@ use super::{
     bernoulli::MultiBernoulli, categorical::Categorical, composite::Composite,
     diagonal::DiagGaussian, multi_categorical::MultiCategorical,
 };
-use crate::{Network, Policy};
+use crate::{Network, Policy, distributions::sde::SdeConfig};
 
 /// Policy variants that can be combined into a tuple or dictionary action.
 #[derive(Debug, Clone)]
@@ -105,6 +106,16 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Dist
             Self::MultiCategorical(policy) => policy,
             Self::Composite(policy) => policy,
         }
+    }
+
+    // TODO: I think that we could introduce something to describe the network, instad of just the NetworkConfig
+    pub fn network_config(&self) -> Option<NetworkConfig> {
+        todo!()
+    }
+
+    // TODO: I think this should me a method on the burn one. but whatever
+    pub fn sde_config(&self) -> SdeConfig {
+        todo!()
     }
 }
 

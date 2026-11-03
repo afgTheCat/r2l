@@ -1,8 +1,11 @@
+use std::num::NonZeroUsize;
+
 use burn::{module::Param, tensor::Tensor};
 use r2l_agents::on_policy_algorithms::ppo::PPO;
 use r2l_core::{
     env::Env,
     models::{Actor, ToSafetensors},
+    networks::NetworkConfig,
     on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyAlgorithmHooks, Sampler},
 };
 use r2l_distributions::{
@@ -13,8 +16,11 @@ use r2l_sampler::RolloutSampler;
 
 use crate::{
     AlgorithmConfig, BackendConfig, LearningHook, OnPolicyConfig, OnPolicyRecipe,
-    OnPolicyTrainingHooks, PPOConfig, PPOSettings, SamplerHook, TrainingArtifactsConfig,
-    builders::on_policy_hook::OnPolicyHookConfig,
+    OnPolicyTrainingHooks, OptimizerConfig, PPOConfig, PPOSettings, SamplerHook,
+    builders::{
+        OnPolicyParams, PolicyBuilder, SamplerConfiguration, learner::LearnerConfig,
+        on_policy_hook::OnPolicyHookConfig,
+    },
 };
 
 pub struct R2lSampler<E: Env + 'static>(RolloutSampler<SamplerHook<E>>);
@@ -91,6 +97,37 @@ impl R2lAgent for BurnPPOAgent {
     }
 }
 
+impl BurnPPOAgent {
+    fn on_policy_parmas(&self) -> OnPolicyParams {
+        let log_progress = self.0.hooks.algorithm.reporter.is_enabled();
+        OnPolicyParams {
+            gamma: self.0.params.gamma,
+            lambda: self.0.params.lambda,
+            sample_size: NonZeroUsize::new(self.0.params.sample_size).unwrap(),
+            log_progress,
+        }
+    }
+
+    fn learner_config(&self) -> LearnerConfig {
+        // TODO: unwrap here is ehh
+        let network = self.0.lm.policy().network_config().unwrap();
+        let sde = self.0.lm.policy().sde_config();
+        let policy_config = PolicyBuilder {
+            network,
+            log_std_init: 0.,
+            sde,
+        };
+        let value_network = self.0.lm.model().value_net().network_config();
+        let pvo = self.0.lm.optimizer();
+        let optimizer = OptimizerConfig::from_policy_value_optimizer(pvo);
+        LearnerConfig {
+            policy_config,
+            value_network,
+            optimizer,
+        }
+    }
+}
+
 // This is ok, but I think the agent has to be specified. I feel like the agent has to be specified
 // here!
 pub struct R2lTrainingHook<A: R2lAgent, E: Env + 'static>(
@@ -138,8 +175,8 @@ impl<E: Env + 'static> BurnPPOAlgorithm<E> {
     }
 
     fn to_recipe(&self) -> OnPolicyRecipe {
-        let algo_config = self.0.runtime.agent.algo_config();
-        let backend_config = self.0.runtime.agent.backend_config();
+        let algo = self.0.runtime.agent.algo_config();
+        let backend = self.0.runtime.agent.backend_config();
         let training_limit = self.0.hooks.0.progress.borrow().training_limit();
         let avg_reward_threshold = self.0.hooks.0.evaluator.avg_reward_threshold();
         let training_artifacts = self.0.hooks.0.training_artifacts_config();
@@ -148,14 +185,22 @@ impl<E: Env + 'static> BurnPPOAlgorithm<E> {
             avg_reward_threshold,
             training_artifacts,
         };
+        let on_policy_params = self.0.runtime.agent.on_policy_parmas();
+        let learner_builder = self.0.runtime.agent.learner_config();
+        let learning_hook = self.0.runtime.agent.0.hooks.learning_hook_config();
+        let sampler_configuration = SamplerConfiguration::from_sampler(&self.0.runtime.sampler.0);
         let config = OnPolicyConfig {
-            on_policy_params: todo!(),
+            on_policy_params,
             seed: None,
             hook_config,
-            learner_builder: todo!(),
-            learning_hook: todo!(),
-            sampler_configuration: todo!(),
+            learner_builder,
+            learning_hook,
+            sampler_configuration,
         };
-        todo!()
+        OnPolicyRecipe {
+            algo,
+            backend,
+            config,
+        }
     }
 }

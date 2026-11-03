@@ -9,7 +9,7 @@ use r2l_core::{
     error::Error,
     tensor::R2lTensor,
 };
-use r2l_sampler::{RolloutMode, SamplerExecutionMode};
+use r2l_sampler::{Pool, RolloutMode, RolloutSampler, SamplerExecutionMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{OnPolicySampler, SamplerHook, utils::RewardNormalizer};
@@ -37,6 +37,16 @@ impl ObsNormalizerConfig {
         match self {
             Self::Disabled => Self::Disabled,
             Self::Enabled { .. } => Self::Enabled { clip },
+        }
+    }
+
+    pub fn from_pool<E: Env + 'static>(pool: &Pool<E>) -> Self {
+        match pool {
+            Pool::Direct(_) => ObsNormalizerConfig::Disabled,
+            Pool::Staged(staged) => {
+                let clip = staged.obs_normalizer().clip();
+                ObsNormalizerConfig::Enabled { clip }
+            }
         }
     }
 }
@@ -110,6 +120,19 @@ impl SamplerConfiguration {
                 OnPolicySampler::build_staged(env_builder, hook, self.execution_mode, normalizer)
             }
             None => OnPolicySampler::build_direct(env_builder, hook, self.execution_mode),
+        }
+    }
+
+    pub(crate) fn from_sampler<E: Env + 'static>(sampler: &RolloutSampler<SamplerHook<E>>) -> Self {
+        let rollout_mode = sampler.hook().rollout_mode();
+        let execution_mode = sampler.sampler_execution_mode();
+        let reward_normalizer = sampler.hook().reward_normalizer();
+        let obs_normalizer = ObsNormalizerConfig::from_pool(sampler.core().pool());
+        Self {
+            rollout_mode,
+            execution_mode,
+            reward_normalizer,
+            obs_normalizer,
         }
     }
 }

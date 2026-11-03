@@ -54,11 +54,18 @@ impl<M> BurnPolicy for M where M: Module + ModuleDisplay + Policy<Tensor = Tenso
 pub type PolicyValueLosses = r2l_core::on_policy::losses::PolicyValueLosses<Tensor<2>>;
 
 #[derive(Debug, Module)]
-struct PolicyValueModel<P: Module> {
+pub struct PolicyValueModel<P: Module> {
     policy: P,
     value_net: NetworkKind,
 }
 
+impl<P: Module> PolicyValueModel<P> {
+    pub fn value_net(&self) -> &NetworkKind {
+        &self.value_net
+    }
+}
+
+// TODO: do we really need this to be generic over O?
 enum OptimizerKind<O> {
     Joint {
         optimizer: O,
@@ -474,6 +481,14 @@ impl<P: BurnPolicy> PolicyValueLearner<P> {
                 .map_err(Error::wrap)?,
             optimizer: self.optimizer.load_snapshot(snapshot.optimizer)?,
         })
+    }
+
+    pub fn optimizer(&self) -> &PolicyValueOptimizer {
+        &self.optimizer
+    }
+
+    pub fn model(&self) -> &PolicyValueModel<P> {
+        &self.model
     }
 }
 

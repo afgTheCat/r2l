@@ -61,7 +61,7 @@ pub(crate) enum RolloutReporter<R> {
 
 impl<R> RolloutReporter<R> {
     /// Whether reporting statistics should be computed.
-    pub(super) fn is_enabled(&self) -> bool {
+    pub(crate) fn is_enabled(&self) -> bool {
         matches!(self, Self::Enabled(_))
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 mod sampler;
 
-pub use sampler::{RolloutSampler, SamplerCore, SamplerHook};
+pub use sampler::{Pool, RolloutSampler, SamplerCore, SamplerHook};
 
 /// Instruction returned by a [`SamplerHook`] during rollout collection.
 pub enum SamplerHookResult {
