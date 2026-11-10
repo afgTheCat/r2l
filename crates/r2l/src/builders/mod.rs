@@ -29,11 +29,11 @@ use r2l_distributions::learning_modules::burn_lm::PolicyValueLearner as BurnPoli
 use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
 #[cfg(feature = "gym")]
 use r2l_gym::{GymEnv, GymEnvBuilder};
-use r2l_sampler::{RolloutMode, SamplerExecutionMode};
 pub use sampler::{ObsNormalizerConfig, RewardNormalizerConfig, SamplerConfiguration};
 use serde::{Deserialize, Serialize};
 
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
+use crate::sampler::{RolloutMode, SamplerExecutionMode};
 use crate::{
     OnPolicyHooks, TrainingLimit,
     builders::{

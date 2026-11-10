@@ -1,15 +1,15 @@
+//! Shared observation normalization for training, evaluation, and inference.
+
 use std::sync::{Arc, Mutex};
 
-// I think we should move this to a different crate eventually
 use itertools::izip;
-use serde::{Deserialize, Serialize};
-
-use crate::Shape;
-use crate::{
+use r2l_core::Shape;
+use r2l_core::{
     error::TensorError,
     running_mean::RunningMeanStd,
     tensor::{R2lTensor, VecTensor},
 };
+use serde::{Deserialize, Serialize};
 
 type Result<T> = std::result::Result<T, TensorError>;
 
@@ -31,11 +31,11 @@ struct RunningMean {
 }
 
 impl RunningMean {
-    pub fn update<T: R2lTensor>(&mut self, obs: &[T]) -> Result<()> {
+    fn update<T: R2lTensor>(&mut self, obs: &[T]) -> Result<()> {
         self.rm.update(obs)
     }
 
-    pub fn normalize_in_place<T: R2lTensor>(&self, obs: &mut [T]) -> Result<()> {
+    fn normalize_in_place<T: R2lTensor>(&self, obs: &mut [T]) -> Result<()> {
         let mean = self.rm.mean.to_vec()?;
         let var = self.rm.var.to_vec()?;
         for obs in obs {
@@ -75,6 +75,10 @@ pub struct Normalizer {
 impl Normalizer {
     /// Returns a handle to the same statistics using `normalizer_mode`.
     #[must_use]
+    ///
+    /// # Arguments
+    ///
+    /// * `normalizer_mode` - Whether this handle updates statistics before normalizing observations.
     pub fn with_mode(&self, normalizer_mode: NormalizerMode) -> Self {
         Self {
             normalizer_mode,
@@ -83,6 +87,12 @@ impl Normalizer {
     }
 
     /// Creates a normalizer from existing statistics, with optional clipping to `[-clip, clip]`.
+    ///
+    /// # Arguments
+    ///
+    /// * `normalizer_mode` - Whether observations update the shared statistics.
+    /// * `rm` - Initial running observation statistics.
+    /// * `clip` - Optional absolute bound on normalized observations.
     pub fn new(normalizer_mode: NormalizerMode, rm: RunningMeanStd, clip: Option<f32>) -> Self {
         let inner = RunningMean { rm, clip };
         Self {
@@ -96,6 +106,12 @@ impl Normalizer {
     /// # Panics
     ///
     /// Panics if [`VecTensor::zeros`] cannot create statistics for `shape`.
+    ///
+    /// # Arguments
+    ///
+    /// * `normalizer_mode` - Whether observations update the shared statistics.
+    /// * `clip` - Optional absolute bound on normalized observations.
+    /// * `shape` - Shape of each observation and its running statistics.
     pub fn build(
         normalizer_mode: NormalizerMode,
         clip: Option<f32>,
@@ -119,6 +135,10 @@ impl Normalizer {
     ///
     /// Returns an error if observation shapes differ from the statistics or the statistics
     /// cannot be updated or applied to `obs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `obs` - Observation batch to normalize, updating statistics when enabled.
     pub fn apply_slice_in_place<T: R2lTensor>(&self, obs: &mut [T]) -> Result<()> {
         let mut inner = self.inner.0.lock().unwrap();
         let shape = inner.rm.mean.to_shape();
@@ -141,6 +161,10 @@ impl Normalizer {
     ///
     /// Returns an error if observation shapes differ from the statistics or the statistics
     /// cannot be updated or applied to `obs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `obs` - Observation to normalize, updating statistics when enabled.
     pub fn apply_tensor_in_place<T: R2lTensor>(&self, obs: &mut T) -> Result<()> {
         self.apply_slice_in_place(std::slice::from_mut(obs))
     }
@@ -153,6 +177,10 @@ impl Normalizer {
     ///
     /// # Panics
     /// Panics if the shared statistics lock is poisoned.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - Saved statistics and clipping settings to install in all shared handles.
     pub fn load_snapshot(&self, snapshot: NormalizerSnapshot) -> Result<()> {
         let restored = snapshot.into_normalizer()?;
         let restored = restored.inner.0.lock().unwrap();
@@ -188,6 +216,7 @@ impl Normalizer {
         })
     }
 
+    /// Returns the optional absolute bound on normalized observations.
     pub fn clip(&self) -> Option<f32> {
         let inner = self.inner.0.lock().unwrap();
         inner.clip
@@ -267,7 +296,6 @@ mod tests {
         assert_eq!(target.snapshot().unwrap().count, 2.0);
     }
 
-    #[cfg(feature = "candle")]
     #[test]
     fn same_normalizer_accepts_different_tensor_backends() {
         let normalizer = Normalizer::build(NormalizerMode::Update, None, [2]);

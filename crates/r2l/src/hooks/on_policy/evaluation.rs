@@ -5,16 +5,17 @@ use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime};
 use r2l_core::{HookResult, ModeActorWrapper};
 use r2l_core::{
     buffers::{TrajectoryBatch, buffer::TrajectoryView},
-    env::{Env, EnvBuilderType, normalizer::Normalizer},
+    env::{Env, EnvBuilderType},
     error::{Error, Result},
     models::{Actor, ToSafetensors},
     on_policy::algorithm::Sampler,
 };
-use r2l_sampler::{RolloutMode, SamplerExecutionMode};
 use serde::{Deserialize, Serialize};
 use yaml_serde::to_string;
 
 use crate::TrainingArtifactsConfig;
+use crate::normalizer::Normalizer;
+use crate::sampler::{RolloutMode, SamplerExecutionMode};
 use crate::{
     OnPolicySampler, SamplerHook,
     constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},

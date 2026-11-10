@@ -1,8 +1,8 @@
 use std::marker::PhantomData;
 
 use r2l_core::env::Env;
-use r2l_sampler::{Pool, RolloutMode, SamplerHook as SamplerHookTrait, SamplerHookResult};
 
+use crate::sampler::{Pool, RolloutMode, SamplerHook as SamplerHookTrait, SamplerHookResult};
 use crate::{RewardNormalizerConfig, utils::RewardNormalizer};
 
 enum Phase {
@@ -80,4 +80,4 @@ impl<E: Env + 'static> SamplerHookTrait for SamplerHook<E> {
 }
 
 /// Rollout sampler with step or episode bounds and optional reward normalization.
-pub type OnPolicySampler<E> = r2l_sampler::RolloutSampler<SamplerHook<E>>;
+pub type OnPolicySampler<E> = crate::sampler::RolloutSampler<SamplerHook<E>>;

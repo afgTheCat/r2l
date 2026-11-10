@@ -1,4 +1,4 @@
-# r2l-sampler
+# r2l::sampler
 
 Inline and threaded rollout samplers for `r2l`.
 
@@ -12,4 +12,4 @@ Use `RolloutSampler::build_direct` for raw observations or
 handle to the training normalizer's statistics.
 
 API documentation is available on
-[docs.rs](https://docs.rs/r2l-sampler/0.0.3/r2l_sampler/).
+[docs.rs](https://docs.rs/r2l/latest/r2l/sampler/).

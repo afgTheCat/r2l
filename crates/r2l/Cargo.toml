@@ -7,10 +7,10 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+crossbeam = { workspace = true }
 r2l-gym = { workspace = true, optional = true }
 r2l-core = { workspace = true }
 r2l-agents = { workspace = true }
-r2l-sampler = { workspace = true }
 candle-core = { workspace = true }
 candle-nn = { workspace = true }
 burn = { workspace = true }
@@ -18,7 +18,7 @@ r2l-distributions = { workspace = true }
 rand = "0.10.3"
 derive_more = "2.1.1"
 bimodal-array = { workspace = true }
-serde = { workspace = true }
+serde = { workspace = true, features = ["rc"] }
 yaml_serde = { workspace = true } 
 itertools = { workspace = true }
 csv = "1.4.0"

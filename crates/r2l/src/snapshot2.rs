@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
-use r2l_core::{
-    env::normalizer::NormalizerSnapshot, error::Result, running_mean::RunningMeanStdF32,
-};
+use r2l_core::{error::Result, running_mean::RunningMeanStdF32};
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearnerSnapshot;
 use serde::{Deserialize, Serialize};
 
+use crate::normalizer::NormalizerSnapshot;
 use crate::{AlgorithmConfig, OnPolicyConfig, OnPolicyRecipe, hooks::progress::TrainingCounters};
 
 const RECIPE_FILE: &str = "recipe.yaml";

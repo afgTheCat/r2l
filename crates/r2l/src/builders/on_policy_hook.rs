@@ -1,10 +1,7 @@
 use std::path::PathBuf;
 
 use r2l_core::{
-    env::{
-        Env, EnvBuilderType, EnvDescription,
-        normalizer::{Normalizer, NormalizerMode},
-    },
+    env::{Env, EnvBuilderType, EnvDescription},
     error::Error,
     models::ToSafetensors,
     on_policy::algorithm::{Agent, Sampler},
@@ -12,6 +9,7 @@ use r2l_core::{
 use serde::{Deserialize, Serialize};
 
 use super::policy::PolicyBuilder;
+use crate::normalizer::{Normalizer, NormalizerMode};
 use crate::{
     EvaluationSettings, OnPolicyTrainingHooks, TrainingLimit,
     backend::BackendConfig,

@@ -1,11 +1,8 @@
-use crate::Shape;
-
-pub mod normalizer;
-
 use std::{collections::BTreeMap, fmt::Debug, num::NonZeroUsize, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Shape;
 use crate::error::Error;
 use crate::tensor::R2lTensor;
 

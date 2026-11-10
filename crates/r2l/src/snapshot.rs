@@ -6,7 +6,7 @@ use std::{
 };
 
 use r2l_core::{
-    env::{Env, EnvBuilderType, EnvDescription, normalizer::NormalizerSnapshot},
+    env::{Env, EnvBuilderType, EnvDescription},
     error::{Error, Result},
     on_policy::algorithm::OnPolicyAlgorithm,
     running_mean::RunningMeanStdF32,
@@ -15,6 +15,7 @@ use r2l_core::{
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearnerSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::normalizer::NormalizerSnapshot;
 use crate::{
     AlgorithmConfig, BackendConfig, OnPolicyConfig, OnPolicyHooks, PPOBuilder, PPOBurn,
     backend::BurnBackendConfig,

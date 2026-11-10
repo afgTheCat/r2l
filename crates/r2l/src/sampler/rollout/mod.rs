@@ -6,7 +6,6 @@ use bimodal_array::{ArrayGuard, ArrayHandle, ArrayMap, ElementHandle, bimodal_ar
 use crossbeam::channel::unbounded;
 use r2l_core::buffers::buffer::TrajectoryView;
 use r2l_core::buffers::{Memory, MultiMemory};
-use r2l_core::env::normalizer::{Normalizer, NormalizerMode, NormalizerSnapshot};
 use r2l_core::env::{EnvBuilder, EnvBuilderType, Snapshot};
 use r2l_core::error::{Error, Result};
 use r2l_core::on_policy::algorithm::Sampler;
@@ -14,7 +13,8 @@ use r2l_core::rng::sample_u64;
 use r2l_core::{buffers::buffer::TrajectoryBuffer, env::Env, models::Actor, tensor::R2lTensor};
 use workers::{PoolWorker, ThreadWorker, Workers};
 
-use crate::{RolloutMode, SamplerExecutionMode, SamplerHookResult};
+use super::{RolloutMode, SamplerExecutionMode, SamplerHookResult};
+use crate::normalizer::{Normalizer, NormalizerMode, NormalizerSnapshot};
 
 struct Worker<E: Env> {
     actor: Option<Box<dyn Actor<Tensor = E::Tensor>>>,
@@ -73,6 +73,10 @@ impl<E: Env> PoolWorker for LocalStateWorker<E> {
     type Request = RolloutMode;
     type Output = ();
 
+    ///
+    /// # Arguments
+    ///
+    /// * `actor` - Actor cloned into each environment worker.
     fn set_policy(&mut self, actor: Box<dyn Actor<Tensor = E::Tensor>>) {
         self.worker.actor = Some(actor);
     }
@@ -82,6 +86,10 @@ impl<E: Env> PoolWorker for LocalStateWorker<E> {
         Ok(())
     }
 
+    ///
+    /// # Arguments
+    ///
+    /// * `bound` - Step or episode limit for each environment in this collection request.
     fn collect(&mut self, bound: RolloutMode) -> Result<()> {
         let mut buffer = self.buffer.lock().unwrap();
         match bound {
@@ -135,6 +143,7 @@ impl<E: Env> PoolWorker for StagedWorker<E> {
     }
 }
 
+/// Workers that collect directly into shared trajectory buffers.
 pub struct DirectWorkerPool<E: Env> {
     buffers: ArrayHandle<TrajectoryBuffer<E::Tensor>>,
     workers: Workers<LocalStateWorker<E>>,
@@ -168,6 +177,7 @@ impl<E: Env + 'static> DirectWorkerPool<E> {
     }
 }
 
+/// Workers whose transitions are normalized before entering trajectory buffers.
 pub struct StagedWorkerPool<E: Env> {
     states: ArrayHandle<E::Tensor>,
     workers: Workers<StagedWorker<E>>,
@@ -335,6 +345,7 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
         Ok(())
     }
 
+    /// Returns the shared observation normalizer.
     pub fn obs_normalizer(&self) -> &Normalizer {
         &self.obs_normalizer
     }
@@ -342,7 +353,9 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
 
 /// Worker pool and collected trajectories exposed to collection hooks.
 pub enum Pool<E: Env> {
+    /// Direct collection into shared trajectory buffers.
     Direct(DirectWorkerPool<E>),
+    /// Staged collection with observation normalization.
     Staged(StagedWorkerPool<E>),
 }
 
@@ -472,6 +485,10 @@ pub trait SamplerHook {
     type E: Env + 'static;
 
     /// Returns the next collection instruction.
+    ///
+    /// # Arguments
+    ///
+    /// * `pool` - Worker pool whose collected trajectories the hook can inspect or modify.
     fn hook(&mut self, pool: &mut Pool<Self::E>) -> SamplerHookResult;
 
     /// Resets hook state before a new training or evaluation run.
@@ -494,6 +511,12 @@ impl<H: SamplerHook> RolloutSampler<H> {
     /// # Errors
     ///
     /// Returns an error if an environment cannot be built or reset, or a worker is interrupted.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factories for the environments to collect from.
+    /// * `hook` - Controls collection bounds and processes collected trajectories.
+    /// * `execution_mode` - Whether environments run inline or on worker threads.
     pub fn build_direct(
         env_builder: &EnvBuilderType<H::E>,
         hook: H,
@@ -510,6 +533,13 @@ impl<H: SamplerHook> RolloutSampler<H> {
     /// # Errors
     ///
     /// Returns an error if environment initialization, normalization, or worker startup fails.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factories for the environments to collect from.
+    /// * `hook` - Controls collection bounds and processes collected trajectories.
+    /// * `execution_mode` - Whether environments run inline or on worker threads.
+    /// * `obs_normalizer` - Shared observation statistics; its update/read-only mode is preserved.
     pub fn build_staged(
         env_builder: &EnvBuilderType<H::E>,
         hook: H,
@@ -532,6 +562,10 @@ impl<H: SamplerHook> RolloutSampler<H> {
     ///
     /// # Panics
     /// Panics if the shared observation-state lock is poisoned.
+    ///
+    /// # Arguments
+    ///
+    /// * `snapshot` - Observation statistics to restore before resetting environments.
     pub fn restore_obs_normalizer(&mut self, snapshot: NormalizerSnapshot) -> Result<()> {
         let Pool::Staged(pool) = &mut self.pool else {
             return Err(Error::invalid_state(
@@ -572,6 +606,13 @@ impl<H: SamplerHook> RolloutSampler<H> {
     /// # Errors
     ///
     /// Returns an error if `num_envs` is zero or worker initialization fails.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factories for the environments to collect from.
+    /// * `num_envs` - Number of environments created from the shared factory.
+    /// * `hook` - Controls collection bounds and processes collected trajectories.
+    /// * `execution_mode` - Whether environments run inline or on worker threads.
     pub fn build_direct_from_env_builder(
         env_builder: Arc<dyn EnvBuilder<Env = H::E>>,
         num_envs: usize,
@@ -591,6 +632,14 @@ impl<H: SamplerHook> RolloutSampler<H> {
     ///
     /// Returns an error if `num_envs` is zero, worker initialization fails, or observations
     /// cannot be normalized.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factories for the environments to collect from.
+    /// * `num_envs` - Number of environments created from the shared factory.
+    /// * `hook` - Controls collection bounds and processes collected trajectories.
+    /// * `execution_mode` - Whether environments run inline or on worker threads.
+    /// * `obs_normalizer` - Shared observation statistics; its update/read-only mode is preserved.
     pub fn build_staged_from_env_builder(
         env_builder: Arc<dyn EnvBuilder<Env = H::E>>,
         num_envs: usize,
@@ -606,6 +655,7 @@ impl<H: SamplerHook> RolloutSampler<H> {
         )
     }
 
+    /// Returns the sampler execution mode inferred from its pool.
     pub fn sampler_execution_mode(&self) -> SamplerExecutionMode {
         match self.pool {
             Pool::Direct(_) => SamplerExecutionMode::SingleThreaded,
@@ -613,6 +663,7 @@ impl<H: SamplerHook> RolloutSampler<H> {
         }
     }
 
+    /// Borrows the worker pool and collected trajectories.
     pub fn pool(&self) -> &Pool<H::E> {
         &self.pool
     }

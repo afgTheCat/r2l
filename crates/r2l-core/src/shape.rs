@@ -63,7 +63,11 @@ impl Shape {
         Ok(())
     }
 
-    pub(crate) fn ensure_equal(&self, other: &Self, operation: &str) -> Result<(), TensorError> {
+    /// Checks that both shapes have identical dimensions.
+    ///
+    /// # Errors
+    /// Returns a shape mismatch error labeled with `operation` when dimensions differ.
+    pub fn ensure_equal(&self, other: &Self, operation: &str) -> Result<(), TensorError> {
         if self != other {
             return Err(TensorError::ShapeMismatch {
                 operation: operation.into(),

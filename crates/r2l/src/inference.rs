@@ -5,10 +5,7 @@ use candle_core::DType;
 use candle_nn::VarBuilder;
 use r2l_core::{
     ActorWrapper,
-    env::{
-        Env, EnvDescription,
-        normalizer::{Normalizer, NormalizerSnapshot},
-    },
+    env::{Env, EnvDescription},
     error::{BoxedError, BrokenArtifact, Error},
     models::Actor,
     rng::sample_u64,
@@ -18,6 +15,7 @@ use r2l_distributions::learning_modules::burn_lm::BurnDistributionKind;
 use r2l_distributions::learning_modules::candle_lm::CandleDistributionKind;
 use serde::{Deserialize, Serialize};
 
+use crate::normalizer::{Normalizer, NormalizerSnapshot};
 use crate::{
     backend::{Backend, BackendConfig},
     builders::policy::PolicyBuilder,

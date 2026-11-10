@@ -4,16 +4,15 @@ use burn::{module::Param, tensor::Tensor};
 use r2l_agents::on_policy_algorithms::ppo::PPO;
 use r2l_core::{
     env::Env,
-    models::{Actor, ToSafetensors},
-    networks::NetworkConfig,
+    models::ToSafetensors,
     on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyAlgorithmHooks, Sampler},
 };
 use r2l_distributions::{
     DistributionKind, OnPolicyLearner, ValueFunction,
     learning_modules::burn_lm::PolicyValueLearner, networks::burn::mlp::Mlp,
 };
-use r2l_sampler::RolloutSampler;
 
+use crate::sampler::RolloutSampler;
 use crate::{
     AlgorithmConfig, BackendConfig, LearningHook, OnPolicyConfig, OnPolicyRecipe,
     OnPolicyTrainingHooks, OptimizerConfig, PPOConfig, PPOSettings, SamplerHook,

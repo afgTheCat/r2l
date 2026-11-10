@@ -5,8 +5,9 @@ use r2l_core::{
     buffers::TrajectoryBatch,
     on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler},
 };
-use r2l_sampler::RolloutMode;
 use serde::{Deserialize, Serialize};
+
+use crate::sampler::RolloutMode;
 
 /// Stop policy for the on-policy training loop.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

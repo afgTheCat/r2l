@@ -8,7 +8,7 @@ use r2l_core::{
     tensor::R2lTensor,
 };
 
-use crate::SamplerExecutionMode;
+use super::super::SamplerExecutionMode;
 
 pub(super) trait PoolWorker {
     type Tensor: R2lTensor;

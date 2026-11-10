@@ -2,15 +2,13 @@ use std::num::NonZeroUsize;
 
 use r2l_core::{
     Shape,
-    env::{
-        Env, EnvBuilderType,
-        normalizer::{Normalizer, NormalizerMode},
-    },
+    env::{Env, EnvBuilderType},
     error::Error,
 };
-use r2l_sampler::{Pool, RolloutMode, RolloutSampler, SamplerExecutionMode};
 use serde::{Deserialize, Serialize};
 
+use crate::normalizer::{Normalizer, NormalizerMode};
+use crate::sampler::{Pool, RolloutMode, RolloutSampler, SamplerExecutionMode};
 use crate::{OnPolicySampler, SamplerHook, utils::RewardNormalizer};
 
 /// Controls observation normalization and optional clipping after normalization.

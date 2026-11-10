@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use egui::{Pos2, Rect, UiBuilder};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
+use r2l::sampler::SamplerExecutionMode;
 use r2l::{GradientClippingConfig, PPOBuilder, PPORolloutStats, TrainingLimit};
 use r2l_examples::EventBox;
-use r2l_sampler::SamplerExecutionMode;
 
 use crate::table::UpdateTable;
 

@@ -8,9 +8,9 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
-mod sampler;
+mod rollout;
 
-pub use sampler::{Pool, RolloutSampler, SamplerHook};
+pub use rollout::{Pool, RolloutSampler, SamplerHook};
 
 /// Instruction returned by a [`SamplerHook`] during rollout collection.
 pub enum SamplerHookResult {
@@ -81,11 +81,13 @@ impl RolloutMode {
         }
     }
 
+    /// Returns whether collection is bounded by a number of steps.
     #[must_use]
     pub fn is_step_bound(&self) -> bool {
         matches!(self, Self::StepBound { .. })
     }
 
+    /// Returns whether collection is bounded by a number of episodes.
     #[must_use]
     pub fn is_episode_bound(&self) -> bool {
         matches!(self, Self::EpisodeBound { .. })

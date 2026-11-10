@@ -52,7 +52,6 @@
 //! `r2l` is built on top of these lower-level crates:
 //!
 //! - [r2l-core](https://docs.rs/r2l-core) — core traits and data types.
-//! - [r2l-sampler](https://docs.rs/r2l-sampler) — rollout samplers.
 //! - [r2l-gym](https://docs.rs/r2l-gym) — Gymnasium-backed environments.
 //! - [r2l-distributions](https://docs.rs/r2l-distributions) — Policies, networks and learners for Burn and Candle.
 //! - [r2l-agents](https://docs.rs/r2l-agents) — core RL algorithm implementations.
@@ -67,8 +66,10 @@ mod constants;
 mod csv_artifact;
 mod hooks;
 mod inference;
+pub mod normalizer;
 mod recipe;
 mod sampeler2;
+pub mod sampler;
 mod snapshot;
 mod snapshot2;
 mod utils;
@@ -103,6 +104,6 @@ pub use r2l_core::{
 pub use r2l_distributions::distributions::sde::SdeConfig;
 #[cfg(feature = "gym")]
 pub use r2l_gym::{GymEnv, GymEnvBuilder};
-pub use r2l_sampler::{RolloutMode, RolloutSampler, SamplerExecutionMode};
 pub use recipe::{AlgorithmConfig, OnPolicyRecipe};
+pub use sampler::{RolloutMode, RolloutSampler, SamplerExecutionMode};
 pub use snapshot::SnapshotAlgo;
