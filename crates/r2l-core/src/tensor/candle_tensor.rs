@@ -24,12 +24,6 @@ impl R2lTensor for Tensor {
         self.shape().dims().into()
     }
 
-    fn from_slice_and_shape(data: &[f32], shape: impl Into<Shape>) -> Result<Self> {
-        let shape = shape.into();
-        shape.validate_len(data.len())?;
-        Ok(Tensor::from_slice(data, shape.dims(), &Device::Cpu)?)
-    }
-
     fn from_vec_and_shape(data: Vec<f32>, shape: impl Into<Shape>) -> Result<Self> {
         let shape = shape.into();
         shape.validate_len(data.len())?;
@@ -50,12 +44,6 @@ impl R2lTensor for Tensor {
 
     fn sqr(&self) -> Result<Self> {
         Ok(self.sqr()?)
-    }
-
-    fn zeros(shape: impl Into<Shape>) -> Self {
-        let shape = shape.into();
-        Tensor::zeros(shape.dims(), candle_core::DType::F32, &Device::Cpu)
-            .expect("failed to create zero-filled Candle tensor")
     }
 
     fn mul_scalar(&self, scalar: f32) -> Result<Self> {

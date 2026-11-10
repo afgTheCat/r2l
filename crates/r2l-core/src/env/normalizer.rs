@@ -1,12 +1,15 @@
 use std::sync::{Arc, Mutex};
 
-use candle_core::op::Op;
 // I think we should move this to a different crate eventually
 use itertools::izip;
 use serde::{Deserialize, Serialize};
 
 use crate::Shape;
-use crate::{error::TensorError, running_mean::RunningMeanStd, tensor::R2lTensor};
+use crate::{
+    error::TensorError,
+    running_mean::RunningMeanStd,
+    tensor::{R2lTensor, VecTensor},
+};
 
 type Result<T> = std::result::Result<T, TensorError>;
 
@@ -21,18 +24,18 @@ pub enum NormalizerMode {
 
 const EPSILON: f32 = 1e-8;
 
-#[derive(Clone)]
-struct RunningMean<T: R2lTensor> {
-    rm: RunningMeanStd<T>,
+#[derive(Clone, Serialize, Deserialize)]
+struct RunningMean {
+    rm: RunningMeanStd,
     clip: Option<f32>,
 }
 
-impl<T: R2lTensor> RunningMean<T> {
-    pub fn update(&mut self, obs: &[T]) -> Result<()> {
+impl RunningMean {
+    pub fn update<T: R2lTensor>(&mut self, obs: &[T]) -> Result<()> {
         self.rm.update(obs)
     }
 
-    pub fn normalize_in_place(&self, obs: &mut [T]) -> Result<()> {
+    pub fn normalize_in_place<T: R2lTensor>(&self, obs: &mut [T]) -> Result<()> {
         let mean = self.rm.mean.to_vec()?;
         let var = self.rm.var.to_vec()?;
         for obs in obs {
@@ -53,24 +56,23 @@ impl<T: R2lTensor> RunningMean<T> {
     }
 }
 
-struct NormalizerInner<T: R2lTensor>(Arc<Mutex<RunningMean<T>>>);
+#[derive(Serialize, Deserialize)]
+struct NormalizerInner(Arc<Mutex<RunningMean>>);
 
-impl<T: R2lTensor> Clone for NormalizerInner<T> {
+impl Clone for NormalizerInner {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
 /// Shared observation normalizer with optional clipping, backed by running statistics.
-#[derive(Clone)]
-pub struct Normalizer<T: R2lTensor> {
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Normalizer {
     normalizer_mode: NormalizerMode,
-    inner: NormalizerInner<T>,
+    inner: NormalizerInner,
 }
 
-/// Serializable snapshot of a normalizer's statistics and optional clipping limit.
-
-impl<T: R2lTensor> Normalizer<T> {
+impl Normalizer {
     /// Returns a handle to the same statistics using `normalizer_mode`.
     #[must_use]
     pub fn with_mode(&self, normalizer_mode: NormalizerMode) -> Self {
@@ -81,7 +83,7 @@ impl<T: R2lTensor> Normalizer<T> {
     }
 
     /// Creates a normalizer from existing statistics, with optional clipping to `[-clip, clip]`.
-    pub fn new(normalizer_mode: NormalizerMode, rm: RunningMeanStd<T>, clip: Option<f32>) -> Self {
+    pub fn new(normalizer_mode: NormalizerMode, rm: RunningMeanStd, clip: Option<f32>) -> Self {
         let inner = RunningMean { rm, clip };
         Self {
             normalizer_mode,
@@ -93,7 +95,7 @@ impl<T: R2lTensor> Normalizer<T> {
     ///
     /// # Panics
     ///
-    /// Panics if [`R2lTensor::zeros`] cannot create statistics for `shape`.
+    /// Panics if [`VecTensor::zeros`] cannot create statistics for `shape`.
     pub fn build(
         normalizer_mode: NormalizerMode,
         clip: Option<f32>,
@@ -115,9 +117,15 @@ impl<T: R2lTensor> Normalizer<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the statistics cannot be updated or applied to `obs`.
-    pub fn apply_slice_in_place(&self, obs: &mut [T]) -> Result<()> {
+    /// Returns an error if observation shapes differ from the statistics or the statistics
+    /// cannot be updated or applied to `obs`.
+    pub fn apply_slice_in_place<T: R2lTensor>(&self, obs: &mut [T]) -> Result<()> {
         let mut inner = self.inner.0.lock().unwrap();
+        let shape = inner.rm.mean.to_shape();
+        shape.ensure_equal(&inner.rm.var.to_shape(), "normalizer statistics")?;
+        for observation in obs.iter() {
+            shape.ensure_equal(&observation.to_shape(), "normalize observation")?;
+        }
         match self.normalizer_mode {
             NormalizerMode::ReadOnly => inner.normalize_in_place(obs),
             NormalizerMode::Update => {
@@ -131,8 +139,9 @@ impl<T: R2lTensor> Normalizer<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the statistics cannot be updated or applied to `obs`.
-    pub fn apply_tensor_in_place(&self, obs: &mut T) -> Result<()> {
+    /// Returns an error if observation shapes differ from the statistics or the statistics
+    /// cannot be updated or applied to `obs`.
+    pub fn apply_tensor_in_place<T: R2lTensor>(&self, obs: &mut T) -> Result<()> {
         self.apply_slice_in_place(std::slice::from_mut(obs))
     }
 
@@ -145,7 +154,7 @@ impl<T: R2lTensor> Normalizer<T> {
     /// # Panics
     /// Panics if the shared statistics lock is poisoned.
     pub fn load_snapshot(&self, snapshot: NormalizerSnapshot) -> Result<()> {
-        let restored = snapshot.into_normalizer::<T>()?;
+        let restored = snapshot.into_normalizer()?;
         let restored = restored.inner.0.lock().unwrap();
         let mut inner = self.inner.0.lock().unwrap();
         inner
@@ -165,7 +174,7 @@ impl<T: R2lTensor> Normalizer<T> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the backend tensor statistics cannot be extracted.
+    /// Returns an error if the tensor statistics cannot be extracted.
     pub fn snapshot(&self) -> Result<NormalizerSnapshot> {
         let inner = self.inner.0.lock().unwrap();
         let (mean, obs_shape) = inner.rm.mean.to_vec_and_shape()?;
@@ -185,6 +194,7 @@ impl<T: R2lTensor> Normalizer<T> {
     }
 }
 
+/// Serializable snapshot of a normalizer's statistics and optional clipping limit.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NormalizerSnapshot {
     normalizer_mode: NormalizerMode,
@@ -200,8 +210,8 @@ impl NormalizerSnapshot {
     ///
     /// # Errors
     ///
-    /// Returns an error if the snapshot values cannot be converted into backend tensors.
-    pub fn into_normalizer<T: R2lTensor>(self) -> Result<Normalizer<T>> {
+    /// Returns an error if the snapshot values are invalid or do not match the saved shape.
+    pub fn into_normalizer(self) -> Result<Normalizer> {
         if !self.count.is_finite()
             || self.count < 0.0
             || self.mean.iter().any(|v| !v.is_finite())
@@ -213,9 +223,66 @@ impl NormalizerSnapshot {
                 "invalid running statistics or clipping limit",
             ));
         }
-        let mean = T::from_vec_and_shape(self.mean, self.obs_shape.clone())?;
-        let var = T::from_vec_and_shape(self.var, self.obs_shape)?;
+        let mean = VecTensor::from_vec_and_shape(self.mean, self.obs_shape.clone())?;
+        let var = VecTensor::from_vec_and_shape(self.var, self.obs_shape)?;
         let rm = RunningMeanStd::build(mean, var, self.count);
         Ok(Normalizer::new(self.normalizer_mode, rm, self.clip))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_mismatched_shapes_before_changing_observations_or_statistics() {
+        for mode in [NormalizerMode::Update, NormalizerMode::ReadOnly] {
+            let normalizer = Normalizer::build(mode, None, [2]);
+            for shape in [Shape::from([1]), Shape::from([1, 2])] {
+                let mut observations =
+                    [VecTensor::from_vec(vec![1.0, 2.0]), VecTensor::zeros(shape)];
+                assert!(normalizer.apply_slice_in_place(&mut observations).is_err());
+                assert_eq!(observations[0].to_vec().unwrap(), vec![1.0, 2.0]);
+                assert_eq!(normalizer.snapshot().unwrap().count, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn restoring_statistics_updates_existing_handles() {
+        let source = Normalizer::build(NormalizerMode::Update, None, [2]);
+        let mut samples = [
+            VecTensor::from_vec(vec![1.0, 2.0]),
+            VecTensor::from_vec(vec![3.0, 6.0]),
+        ];
+        source.apply_slice_in_place(&mut samples).unwrap();
+        let restored = source.snapshot().unwrap().into_normalizer().unwrap();
+        let target = Normalizer::build(NormalizerMode::Update, None, [2]);
+        let reader = target.with_mode(NormalizerMode::ReadOnly);
+        target.load_snapshot(restored.snapshot().unwrap()).unwrap();
+
+        let mut observation = VecTensor::from_vec(vec![3.0, 6.0]);
+        reader.apply_tensor_in_place(&mut observation).unwrap();
+        assert_eq!(observation.to_vec().unwrap(), vec![1.0, 1.0]);
+        assert_eq!(target.snapshot().unwrap().count, 2.0);
+    }
+
+    #[cfg(feature = "candle")]
+    #[test]
+    fn same_normalizer_accepts_different_tensor_backends() {
+        let normalizer = Normalizer::build(NormalizerMode::Update, None, [2]);
+        let mut samples = [
+            VecTensor::from_vec(vec![1.0, 2.0]),
+            VecTensor::from_vec(vec![3.0, 6.0]),
+        ];
+        normalizer.apply_slice_in_place(&mut samples).unwrap();
+        let mut observation =
+            candle_core::Tensor::new(&[3.0_f32, 6.0], &candle_core::Device::Cpu).unwrap();
+        normalizer
+            .with_mode(NormalizerMode::ReadOnly)
+            .apply_tensor_in_place(&mut observation)
+            .unwrap();
+        assert_eq!(observation.to_vec().unwrap(), vec![1.0, 1.0]);
+        assert_eq!(normalizer.snapshot().unwrap().count, 2.0);
     }
 }

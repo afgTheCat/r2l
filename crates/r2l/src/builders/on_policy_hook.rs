@@ -137,7 +137,7 @@ impl OnPolicyHookConfig {
         policy: &PolicyBuilder,
         description: &EnvDescription<E::Tensor>,
         backend: BackendConfig,
-        obs_normalizer: Option<Normalizer<E::Tensor>>,
+        obs_normalizer: Option<Normalizer>,
         progress: SharedTrainingProgress,
     ) -> Result<OnPolicyTrainingHooks<A, S, E>, Error> {
         if let Some(config) = &self.training_artifacts

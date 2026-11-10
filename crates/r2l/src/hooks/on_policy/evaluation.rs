@@ -9,7 +9,6 @@ use r2l_core::{
     error::{Error, Result},
     models::{Actor, ToSafetensors},
     on_policy::algorithm::Sampler,
-    tensor::R2lTensor,
 };
 use r2l_sampler::{RolloutMode, SamplerExecutionMode};
 use serde::{Deserialize, Serialize};
@@ -44,13 +43,13 @@ impl EvaluationResult {
     }
 }
 
-struct BestPolicyArtifacts<T: R2lTensor> {
+struct BestPolicyArtifacts {
     best_reward: Option<f32>,
-    normalizer: Option<Normalizer<T>>,
+    normalizer: Option<Normalizer>,
 }
 
-impl<T: R2lTensor> BestPolicyArtifacts<T> {
-    fn new(normalizer: Option<Normalizer<T>>) -> Self {
+impl BestPolicyArtifacts {
+    fn new(normalizer: Option<Normalizer>) -> Self {
         Self {
             best_reward: None,
             normalizer,
@@ -75,18 +74,18 @@ impl<T: R2lTensor> BestPolicyArtifacts<T> {
     }
 }
 
-struct Artifacts<T: R2lTensor> {
+struct Artifacts {
     folder: PathBuf,
     evaluation_results: Option<CsvArtifact<EvaluationResult>>,
-    best_policy: Option<BestPolicyArtifacts<T>>,
+    best_policy: Option<BestPolicyArtifacts>,
 }
 
-impl<T: R2lTensor> Artifacts<T> {
+impl Artifacts {
     fn new(
         folder: PathBuf,
         evaluation_results: bool,
         inference_artifacts: bool,
-        normalizer: Option<Normalizer<T>>,
+        normalizer: Option<Normalizer>,
     ) -> Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let evaluation_results = evaluation_results
@@ -121,7 +120,7 @@ impl<E: Env> EvaluationSampler<E> {
         env_builder: &EnvBuilderType<E>,
         n_episodes: NonZeroUsize,
         execution_mode: SamplerExecutionMode,
-        obs_normalizer: Option<Normalizer<E::Tensor>>,
+        obs_normalizer: Option<Normalizer>,
     ) -> Result<Self> {
         let hook = SamplerHook::new(RolloutMode::EpisodeBound { n_episodes }, None);
         let sampler = match obs_normalizer {
@@ -153,14 +152,14 @@ impl<E: Env> EvaluationSampler<E> {
         Ok(EvaluationResult::new(total_reward, num_episodes))
     }
 
-    fn normalizer(&self) -> Option<Normalizer<E::Tensor>> {
+    fn normalizer(&self) -> Option<Normalizer> {
         self.sampler.obs_normalizer()
     }
 }
 
 pub(crate) struct BestPolicyEvaluator<E: Env + 'static> {
     sampler: EvaluationSampler<E>,
-    artifacts: Option<Artifacts<E::Tensor>>,
+    artifacts: Option<Artifacts>,
 }
 
 impl<E: Env> BestPolicyEvaluator<E> {

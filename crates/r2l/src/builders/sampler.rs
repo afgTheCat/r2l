@@ -7,7 +7,6 @@ use r2l_core::{
         normalizer::{Normalizer, NormalizerMode},
     },
     error::Error,
-    tensor::R2lTensor,
 };
 use r2l_sampler::{Pool, RolloutMode, RolloutSampler, SamplerExecutionMode};
 use serde::{Deserialize, Serialize};
@@ -91,7 +90,7 @@ impl Default for SamplerConfiguration {
 }
 
 impl SamplerConfiguration {
-    pub(crate) fn build_obs_normalizer<T: R2lTensor>(&self, shape: Shape) -> Option<Normalizer<T>> {
+    pub(crate) fn build_obs_normalizer(&self, shape: Shape) -> Option<Normalizer> {
         match self.obs_normalizer {
             ObsNormalizerConfig::Disabled => None,
             ObsNormalizerConfig::Enabled { clip } => {
@@ -103,7 +102,7 @@ impl SamplerConfiguration {
     pub(crate) fn build_sampler<E: Env + 'static>(
         &self,
         env_builder: &EnvBuilderType<E>,
-        obs_normalizer: Option<Normalizer<E::Tensor>>,
+        obs_normalizer: Option<Normalizer>,
     ) -> Result<OnPolicySampler<E>, Error> {
         let reward_normalizer = match self.reward_normalizer {
             RewardNormalizerConfig::Disabled => None,
@@ -127,7 +126,7 @@ impl SamplerConfiguration {
         let rollout_mode = sampler.hook().rollout_mode();
         let execution_mode = sampler.sampler_execution_mode();
         let reward_normalizer = sampler.hook().reward_normalizer();
-        let obs_normalizer = ObsNormalizerConfig::from_pool(sampler.core().pool());
+        let obs_normalizer = ObsNormalizerConfig::from_pool(sampler.pool());
         Self {
             rollout_mode,
             execution_mode,

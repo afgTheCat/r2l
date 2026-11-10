@@ -47,15 +47,6 @@ pub trait R2lTensor: Clone + Send + Sync + Debug + 'static {
         Ok((vec, shape))
     }
 
-    /// Creates a tensor by copying flat values into `shape`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the values and shape cannot form a backend tensor.
-    fn from_slice_and_shape(data: &[f32], shape: impl Into<Shape>) -> Result<Self> {
-        Self::from_vec_and_shape(data.to_vec(), shape)
-    }
-
     /// Creates a tensor from owned flat values and a shape.
     ///
     /// # Errors
@@ -114,19 +105,6 @@ pub trait R2lTensor: Clone + Send + Sync + Debug + 'static {
         self.mul(self)
     }
 
-    /// Creates a zero-filled tensor with `shape`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `shape` is invalid, its rank is incompatible with the backend
-    /// tensor type, or the backend cannot construct the tensor.
-    fn zeros(shape: impl Into<Shape>) -> Self {
-        let shape = shape.into();
-        let len = shape.num_elements();
-        let data = vec![0f32; len];
-        Self::from_vec_and_shape(data, shape).expect("failed to create zero-filled tensor")
-    }
-
     /// Multiplies every element by `scalar`.
     ///
     /// # Errors
@@ -149,41 +127,6 @@ pub trait R2lTensor: Clone + Send + Sync + Debug + 'static {
             .iter()
             .skip(1)
             .try_fold(tensors[0].clone(), |acc, elem| acc.add(elem))
-    }
-
-    /// Calculates the mean of the tensors.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `tensors` is empty or a backend operation fails.
-    fn mean_tensors(tensors: &[Self]) -> Result<Self> {
-        if tensors.is_empty() {
-            return Err(TensorError::EmptyInput {
-                operation: "mean tensors".into(),
-            });
-        }
-        let sum = Self::add_multiple(tensors)?;
-        sum.mul_scalar(1f32 / tensors.len() as f32)
-    }
-
-    /// Calculates the elementwise population variance of a non-empty tensor slice.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `tensors` is empty or a backend operation fails.
-    fn var_tensors(tensors: &[Self]) -> Result<Self> {
-        let (first, rest) = tensors
-            .split_first()
-            .ok_or_else(|| TensorError::EmptyInput {
-                operation: "variance".into(),
-            })?;
-        let mean = Self::mean_tensors(tensors)?;
-        let diffs_sqr_sum = rest
-            .iter()
-            .try_fold(first.sub(&mean)?.sqr()?, |sum, tensor| {
-                sum.add(&tensor.sub(&mean)?.sqr()?)
-            })?;
-        diffs_sqr_sum.mul_scalar(1f32 / tensors.len() as f32)
     }
 }
 
@@ -382,6 +325,26 @@ impl VecTensor {
         let shape = shape.into();
         shape.validate_len(data.len())?;
         Ok(Self { data, shape })
+    }
+
+    /// Creates a tensor by copying flat values into `shape`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `shape` does not describe exactly `data.len()` values.
+    pub fn from_slice_and_shape(data: &[f32], shape: impl Into<Shape>) -> Result<Self> {
+        Self::new(data.to_vec(), shape)
+    }
+
+    /// Creates a zero-filled tensor with `shape`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tensor cannot be constructed with `shape`.
+    pub fn zeros(shape: impl Into<Shape>) -> Self {
+        let shape = shape.into();
+        let data = vec![0f32; shape.num_elements()];
+        Self::new(data, shape).expect("failed to create zero-filled tensor")
     }
 
     /// Consumes the tensor data and returns its flat values.

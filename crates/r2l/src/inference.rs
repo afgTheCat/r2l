@@ -150,7 +150,7 @@ impl<T: R2lTensor> Actor for InferenceActor<T> {
 
 /// A loaded policy that applies its saved observation preprocessing before inference.
 pub struct InferencePolicy<T: R2lTensor> {
-    obs_normalizer: Option<Normalizer<T>>,
+    obs_normalizer: Option<Normalizer>,
     actor: InferenceActor<T>,
 }
 

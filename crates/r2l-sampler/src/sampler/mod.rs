@@ -172,7 +172,7 @@ pub struct StagedWorkerPool<E: Env> {
     states: ArrayHandle<E::Tensor>,
     workers: Workers<StagedWorker<E>>,
     buffers: Vec<TrajectoryBuffer<E::Tensor>>,
-    obs_normalizer: Normalizer<E::Tensor>,
+    obs_normalizer: Normalizer,
 }
 
 type StagedWorkers<E> = (ArrayHandle<<E as Env>::Tensor>, Workers<StagedWorker<E>>);
@@ -181,7 +181,7 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
     fn build(
         env_builder: &EnvBuilderType<E>,
         execution_mode: SamplerExecutionMode,
-        obs_normalizer: Normalizer<E::Tensor>,
+        obs_normalizer: Normalizer,
     ) -> Result<Self> {
         let n_envs = env_builder.num_envs();
         let (states, workers) = match execution_mode {
@@ -335,11 +335,12 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
         Ok(())
     }
 
-    pub fn obs_normalizer(&self) -> &Normalizer<E::Tensor> {
+    pub fn obs_normalizer(&self) -> &Normalizer {
         &self.obs_normalizer
     }
 }
 
+/// Worker pool and collected trajectories exposed to collection hooks.
 pub enum Pool<E: Env> {
     Direct(DirectWorkerPool<E>),
     Staged(StagedWorkerPool<E>),
@@ -373,19 +374,14 @@ impl<T: R2lTensor> AsMut<[TrajectoryBuffer<T>]> for BuffersMut<'_, T> {
     }
 }
 
-/// Mutable sampler state exposed to collection hooks.
-pub struct SamplerCore<E: Env + 'static> {
-    pool: Pool<E>,
-}
-
-impl<E: Env + 'static> SamplerCore<E> {
+impl<E: Env + 'static> Pool<E> {
     /// Collects a bounded rollout, appending to the current buffers.
     ///
     /// # Errors
     ///
     /// Returns an error if an environment, normalization, or worker operation fails.
     pub fn collect(&mut self, bound: RolloutMode) -> Result<()> {
-        match &mut self.pool {
+        match self {
             Pool::Direct(pool) => pool.collect(bound),
             Pool::Staged(pool) => pool.collect(bound),
         }
@@ -397,7 +393,7 @@ impl<E: Env + 'static> SamplerCore<E> {
     ///
     /// Returns an error if a worker is interrupted.
     pub fn set_policy<A: Actor<Tensor = E::Tensor> + Clone>(&mut self, actor: &A) -> Result<()> {
-        match &mut self.pool {
+        match self {
             Pool::Direct(pool) => pool.workers.set_policy(actor),
             Pool::Staged(pool) => pool.workers.set_policy(actor),
         }
@@ -409,7 +405,7 @@ impl<E: Env + 'static> SamplerCore<E> {
     ///
     /// Panics if a direct worker still holds a buffer lock.
     pub fn buffers_mut(&mut self) -> impl AsMut<[TrajectoryBuffer<E::Tensor>]> {
-        match &mut self.pool {
+        match self {
             Pool::Direct(pool) => BuffersMut::Direct(pool.buffers.lock().unwrap()),
             Pool::Staged(pool) => BuffersMut::Staged(&mut pool.buffers),
         }
@@ -433,7 +429,7 @@ impl<E: Env + 'static> SamplerCore<E> {
     ///
     /// Returns an error if resetting, normalization, or worker communication fails.
     pub fn reset_all_envs(&mut self) -> Result<()> {
-        match &mut self.pool {
+        match self {
             Pool::Direct(pool) => pool.workers.reset()?,
             Pool::Staged(pool) => {
                 pool.workers.reset()?;
@@ -450,7 +446,7 @@ impl<E: Env + 'static> SamplerCore<E> {
     ///
     /// Panics if a direct worker still holds a buffer lock.
     pub fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, E::Tensor>]> {
-        match &mut self.pool {
+        match self {
             Pool::Direct(direct) => {
                 let trajectory_views = direct
                     .buffers
@@ -468,10 +464,6 @@ impl<E: Env + 'static> SamplerCore<E> {
             }
         }
     }
-
-    pub fn pool(&self) -> &Pool<E> {
-        &self.pool
-    }
 }
 
 /// Controls collection bounds and can inspect or transform the output buffers.
@@ -480,7 +472,7 @@ pub trait SamplerHook {
     type E: Env + 'static;
 
     /// Returns the next collection instruction.
-    fn hook(&mut self, core: &mut SamplerCore<Self::E>) -> SamplerHookResult;
+    fn hook(&mut self, pool: &mut Pool<Self::E>) -> SamplerHookResult;
 
     /// Resets hook state before a new training or evaluation run.
     fn reset(&mut self) {}
@@ -488,16 +480,13 @@ pub trait SamplerHook {
 
 /// Hook-controlled rollout collector with direct or observation-normalizing workers.
 pub struct RolloutSampler<H: SamplerHook> {
-    core: SamplerCore<H::E>,
+    pool: Pool<H::E>,
     hook: H,
 }
 
 impl<H: SamplerHook> RolloutSampler<H> {
     fn new(pool: Pool<H::E>, hook: H) -> Self {
-        Self {
-            core: SamplerCore { pool },
-            hook,
-        }
+        Self { pool, hook }
     }
 
     /// Builds workers that collect directly into trajectory buffers.
@@ -510,10 +499,8 @@ impl<H: SamplerHook> RolloutSampler<H> {
         hook: H,
         execution_mode: SamplerExecutionMode,
     ) -> Result<Self> {
-        Ok(Self::new(
-            Pool::Direct(DirectWorkerPool::build(env_builder, execution_mode)?),
-            hook,
-        ))
+        let pool = Pool::Direct(DirectWorkerPool::build(env_builder, execution_mode)?);
+        Ok(Self::new(pool, hook))
     }
 
     /// Builds workers whose observations are normalized between steps.
@@ -527,16 +514,14 @@ impl<H: SamplerHook> RolloutSampler<H> {
         env_builder: &EnvBuilderType<H::E>,
         hook: H,
         execution_mode: SamplerExecutionMode,
-        obs_normalizer: Normalizer<<H::E as Env>::Tensor>,
+        obs_normalizer: Normalizer,
     ) -> Result<Self> {
-        Ok(Self::new(
-            Pool::Staged(StagedWorkerPool::build(
-                env_builder,
-                execution_mode,
-                obs_normalizer,
-            )?),
-            hook,
-        ))
+        let pool = Pool::Staged(StagedWorkerPool::build(
+            env_builder,
+            execution_mode,
+            obs_normalizer,
+        )?);
+        Ok(Self::new(pool, hook))
     }
 
     /// Restores shared observation statistics and resets environments for a resumed run.
@@ -548,7 +533,7 @@ impl<H: SamplerHook> RolloutSampler<H> {
     /// # Panics
     /// Panics if the shared observation-state lock is poisoned.
     pub fn restore_obs_normalizer(&mut self, snapshot: NormalizerSnapshot) -> Result<()> {
-        let Pool::Staged(pool) = &mut self.core.pool else {
+        let Pool::Staged(pool) = &mut self.pool else {
             return Err(Error::invalid_state(
                 "restore normalizer",
                 "observation normalization is disabled",
@@ -559,7 +544,7 @@ impl<H: SamplerHook> RolloutSampler<H> {
         pool.obs_normalizer
             .with_mode(NormalizerMode::ReadOnly)
             .apply_slice_in_place(&mut pool.states.lock().unwrap())?;
-        self.core.clear_buffers();
+        self.pool.clear_buffers();
         self.hook.reset();
         Ok(())
     }
@@ -575,8 +560,8 @@ impl<H: SamplerHook> RolloutSampler<H> {
     }
 
     /// Returns a handle to shared observation statistics, or `None` for direct collection.
-    pub fn obs_normalizer(&self) -> Option<Normalizer<<H::E as Env>::Tensor>> {
-        match &self.core.pool {
+    pub fn obs_normalizer(&self) -> Option<Normalizer> {
+        match &self.pool {
             Pool::Direct(_) => None,
             Pool::Staged(pool) => Some(pool.obs_normalizer.clone()),
         }
@@ -611,7 +596,7 @@ impl<H: SamplerHook> RolloutSampler<H> {
         num_envs: usize,
         hook: H,
         execution_mode: SamplerExecutionMode,
-        obs_normalizer: Normalizer<<H::E as Env>::Tensor>,
+        obs_normalizer: Normalizer,
     ) -> Result<Self> {
         Self::build_staged(
             &EnvBuilderType::homogeneous_shared(env_builder, num_envs)?,
@@ -622,14 +607,14 @@ impl<H: SamplerHook> RolloutSampler<H> {
     }
 
     pub fn sampler_execution_mode(&self) -> SamplerExecutionMode {
-        match self.core.pool {
+        match self.pool {
             Pool::Direct(_) => SamplerExecutionMode::SingleThreaded,
             Pool::Staged(_) => SamplerExecutionMode::MultiThreaded,
         }
     }
 
-    pub fn core(&self) -> &SamplerCore<H::E> {
-        &self.core
+    pub fn pool(&self) -> &Pool<H::E> {
+        &self.pool
     }
 }
 
@@ -637,7 +622,7 @@ impl<H: SamplerHook> Sampler for RolloutSampler<H> {
     type Tensor = <H::E as Env>::Tensor;
 
     fn reset_all_envs(&mut self) -> Result<()> {
-        self.core.reset_all_envs()?;
+        self.pool.reset_all_envs()?;
         self.hook.reset();
         Ok(())
     }
@@ -646,15 +631,15 @@ impl<H: SamplerHook> Sampler for RolloutSampler<H> {
         &mut self,
         actor: A,
     ) -> Result<()> {
-        self.core.clear_buffers();
-        self.core.set_policy(&actor)?;
-        while let SamplerHookResult::Bound(bound) = self.hook.hook(&mut self.core) {
-            self.core.collect(bound)?;
+        self.pool.clear_buffers();
+        self.pool.set_policy(&actor)?;
+        while let SamplerHookResult::Bound(bound) = self.hook.hook(&mut self.pool) {
+            self.pool.collect(bound)?;
         }
         Ok(())
     }
 
     fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, Self::Tensor>]> {
-        self.core.trajectory_views()
+        self.pool.trajectory_views()
     }
 }

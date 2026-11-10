@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use r2l_core::env::Env;
-use r2l_sampler::{RolloutMode, SamplerCore, SamplerHook as SamplerHookTrait, SamplerHookResult};
+use r2l_sampler::{Pool, RolloutMode, SamplerHook as SamplerHookTrait, SamplerHookResult};
 
 use crate::{RewardNormalizerConfig, utils::RewardNormalizer};
 
@@ -62,7 +62,7 @@ impl<E: Env + 'static> SamplerHookTrait for SamplerHook<E> {
         }
     }
 
-    fn hook(&mut self, core: &mut SamplerCore<Self::E>) -> SamplerHookResult {
+    fn hook(&mut self, pool: &mut Pool<Self::E>) -> SamplerHookResult {
         match self.phase {
             Phase::Collect => {
                 self.phase = Phase::Stop;
@@ -71,7 +71,7 @@ impl<E: Env + 'static> SamplerHookTrait for SamplerHook<E> {
             Phase::Stop => {
                 self.phase = Phase::Collect;
                 if let Some(normalizer) = &mut self.reward_normalizer {
-                    normalizer.normalize(core.buffers_mut().as_mut());
+                    normalizer.normalize(pool.buffers_mut().as_mut());
                 }
                 SamplerHookResult::Stop
             }
