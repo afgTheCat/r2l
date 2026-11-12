@@ -6628,6 +6628,7 @@ dependencies = [
  "burn",
  "candle-core",
  "candle-nn",
+ "crossbeam",
  "csv",
  "derive_more",
  "itertools 0.15.0",
@@ -6635,7 +6636,6 @@ dependencies = [
  "r2l-core",
  "r2l-distributions",
  "r2l-gym",
- "r2l-sampler",
  "rand 0.10.3",
  "serde",
  "yaml_serde",
@@ -6733,7 +6733,6 @@ dependencies = [
  "r2l-agents",
  "r2l-core",
  "r2l-gym",
- "r2l-sampler",
  "rand 0.10.3",
  "ratatui",
 ]
@@ -6744,18 +6743,6 @@ version = "0.0.3"
 dependencies = [
  "pyo3",
  "r2l-core",
-]
-
-[[package]]
-name = "r2l-sampler"
-version = "0.0.3"
-dependencies = [
- "bimodal-array",
- "crossbeam",
- "itertools 0.15.0",
- "r2l-core",
- "rand 0.10.3",
- "serde",
 ]
 
 [[package]]

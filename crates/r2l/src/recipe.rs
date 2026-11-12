@@ -75,7 +75,7 @@ impl OnPolicyRecipe {
     // This is a difficult construction. Not a whole lot of good solutions here
     // basically the problem is that we need to constrain some stuff.
     pub fn try_from_algo<A: Agent<Actor: ToSafetensors>, E: Env>(
-        algo: OnPolicyAlgorithm<OnPolicyHooks<A, E>>,
+        algo: OnPolicyAlgorithm<A, crate::OnPolicySampler<E>, OnPolicyHooks<A, E>>,
     ) {
         let OnPolicyAlgorithm { runtime, hooks } = algo;
         let OnPolicyRuntime { agent, sampler } = runtime;

@@ -133,40 +133,41 @@ pub struct R2lTrainingHook<A: R2lAgent, E: Env + 'static>(
     OnPolicyTrainingHooks<A, R2lSampler<E>, E>,
 );
 
-impl<A: R2lAgent, E: Env + 'static> OnPolicyAlgorithmHooks for R2lTrainingHook<A, E> {
-    type A = A;
-    type S = R2lSampler<E>;
-
+impl<A: R2lAgent, E: Env + 'static> OnPolicyAlgorithmHooks<A, R2lSampler<E>>
+    for R2lTrainingHook<A, E>
+{
     fn init_hook(
         &mut self,
-        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<Self::A, Self::S>,
+        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<A, R2lSampler<E>>,
     ) -> r2l_core::prelude::HookResult {
         self.0.init_hook(runtime)
     }
 
     fn post_rollout_hook(
         &mut self,
-        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<Self::A, Self::S>,
+        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<A, R2lSampler<E>>,
     ) -> r2l_core::prelude::HookResult {
         self.0.post_rollout_hook(runtime)
     }
 
     fn finish_training_hook(
         &mut self,
-        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<Self::A, Self::S>,
+        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<A, R2lSampler<E>>,
     ) -> Result<(), r2l_core::error::Error> {
         self.0.finish_training_hook(runtime)
     }
 
     fn post_training_hook(
         &mut self,
-        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<Self::A, Self::S>,
+        runtime: &mut r2l_core::on_policy::algorithm::OnPolicyRuntime<A, R2lSampler<E>>,
     ) -> r2l_core::prelude::HookResult {
         self.0.post_training_hook(runtime)
     }
 }
 
-pub struct BurnPPOAlgorithm<E: Env + 'static>(OnPolicyAlgorithm<R2lTrainingHook<BurnPPOAgent, E>>);
+pub struct BurnPPOAlgorithm<E: Env + 'static>(
+    OnPolicyAlgorithm<BurnPPOAgent, R2lSampler<E>, R2lTrainingHook<BurnPPOAgent, E>>,
+);
 
 impl<E: Env + 'static> BurnPPOAlgorithm<E> {
     pub fn train(&mut self) -> Result<(), r2l_core::error::Error> {

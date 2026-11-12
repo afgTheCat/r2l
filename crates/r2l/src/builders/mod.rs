@@ -23,7 +23,7 @@ use r2l_core::error::Result;
 use r2l_core::{
     env::{Env, EnvBuilder, EnvBuilderType, EnvDescription},
     models::ActivationFunction,
-    on_policy::algorithm::{OnPolicyAlgorithm, OnPolicyRuntime},
+    on_policy::algorithm::OnPolicyAlgorithm,
 };
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearner as BurnPolicyValueLearner;
 use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
@@ -585,7 +585,10 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// # Panics
     ///
     /// Panics if the tensor backend cannot create enabled observation-normalization statistics.
-    pub fn build(self) -> Result<OnPolicyAlgorithm<OnPolicyHooks<A::Agent, E>>> {
+    pub fn build(
+        self,
+    ) -> Result<OnPolicyAlgorithm<A::Agent, crate::OnPolicySampler<E>, OnPolicyHooks<A::Agent, E>>>
+    {
         let progress = self.progress();
         let Self {
             algo,
@@ -613,10 +616,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
             obs_normalizer,
             progress,
         )?;
-        Ok(OnPolicyAlgorithm::new(
-            OnPolicyRuntime::new(agent, sampler),
-            hooks,
-        ))
+        Ok(OnPolicyAlgorithm::new(agent, sampler, hooks))
     }
 }
 

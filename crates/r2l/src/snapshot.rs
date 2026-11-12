@@ -163,7 +163,7 @@ impl SnapshotAlgo {
     /// Returns an error if state cannot be extracted or written, or a checkpoint already exists.
     pub fn save_state<E: Env + 'static>(
         &self,
-        algo: &OnPolicyAlgorithm<OnPolicyHooks<PPOBurn, E>>,
+        algo: &OnPolicyAlgorithm<PPOBurn, crate::OnPolicySampler<E>, OnPolicyHooks<PPOBurn, E>>,
     ) -> Result<()> {
         let recipe = self.read_builder()?;
         if self.directory.join(STATE_FILE).exists() {
@@ -234,7 +234,8 @@ impl SnapshotAlgo {
     pub fn restore<E: Env + 'static>(
         &self,
         env_builder: EnvBuilderType<E>,
-    ) -> Result<OnPolicyAlgorithm<OnPolicyHooks<PPOBurn, E>>> {
+    ) -> Result<OnPolicyAlgorithm<PPOBurn, crate::OnPolicySampler<E>, OnPolicyHooks<PPOBurn, E>>>
+    {
         let state: TrainingState = self.read_yaml(STATE_FILE)?;
         let recipe = self.read_builder()?;
         Self::validate_state(&recipe, &state)?;

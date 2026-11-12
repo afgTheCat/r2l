@@ -104,18 +104,15 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
     }
 }
 
-impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>> OnPolicyAlgorithmHooks
-    for OnPolicyTrainingHooks<A, S, E>
+impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
+    OnPolicyAlgorithmHooks<A, S> for OnPolicyTrainingHooks<A, S, E>
 {
-    type A = A;
-    type S = S;
-
-    fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<Self::A, Self::S>) -> HookResult {
+    fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
         self.timing_recorder.init();
         self.progress.borrow().progress_result()
     }
 
-    fn post_rollout_hook(&mut self, runtime: &mut OnPolicyRuntime<Self::A, Self::S>) -> HookResult {
+    fn post_rollout_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
         self.timing_recorder.finish_current_phase_recording();
         self.progress.borrow_mut().update_rollout_progress(runtime);
         let command_result = try_or_break!(self, self.command_handler.process_pending(runtime));
@@ -123,10 +120,7 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>> OnP
         command_result
     }
 
-    fn post_training_hook(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<Self::A, Self::S>,
-    ) -> HookResult {
+    fn post_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
         self.timing_recorder.finish_current_phase_recording();
         self.timing_recorder.record_new_phase(Phase::Evaluation);
         let evaluation_result = try_or_break!(self, {
@@ -141,10 +135,7 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>> OnP
         evaluation_result.and(progress_result).and(command_result)
     }
 
-    fn finish_training_hook(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<Self::A, Self::S>,
-    ) -> Result<(), Error> {
+    fn finish_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> Result<(), Error> {
         let evaluator_result = self.evaluator.finish_training(runtime);
         let notification_result = self.command_handler.notify_stopped();
         match self.error.take() {

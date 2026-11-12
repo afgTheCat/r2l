@@ -7,7 +7,10 @@
 - `OnPolicyAlgorithmHooks` controls initialization, stopping, evaluation, and
   shutdown.
 
-`OnPolicyAlgorithm` holds a runtime and a hook implementation. Its training
+`OnPolicyAlgorithm<A, S, H>` holds an agent and sampler in a runtime, alongside
+a hook implementation satisfying `OnPolicyAlgorithmHooks<A, S>`. Construct it
+with `OnPolicyAlgorithm::new(agent, sampler, hooks)`; `into_parts()` returns
+those components when execution is complete. Its training
 loop repeatedly collects rollouts, invokes the post-rollout hook, updates the
 agent, and invokes the post-training hook. A hook can stop the loop by returning
 `HookResult::Break`. The runtime converts actor and trajectory tensors through

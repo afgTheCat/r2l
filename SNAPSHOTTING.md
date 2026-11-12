@@ -62,7 +62,7 @@ These are conceptual boundaries; they do not necessarily require four new types.
   structure or refactoring across crate boundaries.
 
 One concrete issue is `RolloutSampler::sampler_execution_mode()` in
-[sampler/mod.rs](crates/r2l-sampler/src/sampler/mod.rs): it infers single-threaded
+[sampler/rollout/mod.rs](crates/r2l/src/sampler/rollout/mod.rs): it infers single-threaded
 execution from `Pool::Direct` and multi-threaded execution from `Pool::Staged`.
 Both construction paths accept an execution mode, so pool layout and execution mode
 are independent choices. Preserving the configured mode avoids this inference.
