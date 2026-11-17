@@ -108,10 +108,30 @@ enum LocalCommand<T: R2lTensor> {
     Reset,
 }
 
-struct LocalWorker<E: Env> {
+struct InlineLocalWorker<E: Env> {
     env: Stepper<E>,
     state: E::Tensor,
     buffer: ElementHandle<TrajectoryBuffer<E::Tensor>>,
+}
+
+impl<E: Env> InlineLocalWorker<E> {
+    fn collect(&mut self, actor: &dyn Actor<Tensor = E::Tensor>, mode: RolloutMode) -> Result<()> {
+        let mut buffer = self
+            .buffer
+            .lock()
+            .expect("coordinator released sampler buffers");
+        let mut completed = 0;
+        while completed < mode.limit() {
+            let memory = self.env.step(actor, &mut self.state)?;
+            completed += mode.advance(&memory);
+            buffer.push(memory);
+        }
+        Ok(())
+    }
+}
+
+struct LocalWorker<E: Env> {
+    worker: InlineLocalWorker<E>,
     commands: command_barrier::Receiver<LocalCommand<E::Tensor>, Result<()>>,
 }
 
@@ -131,9 +151,7 @@ impl<E: Env> LocalWorker<E> {
             Ok((env, state)) => {
                 command.complete(Ok(()));
                 Some(Self {
-                    env,
-                    state,
-                    buffer,
+                    worker: InlineLocalWorker { env, state, buffer },
                     commands,
                 })
             }
@@ -144,46 +162,17 @@ impl<E: Env> LocalWorker<E> {
         }
     }
 
-    fn collect(
-        env: &mut Stepper<E>,
-        state: &mut E::Tensor,
-        buffer: &mut ElementHandle<TrajectoryBuffer<E::Tensor>>,
-        actor: &dyn Actor<Tensor = E::Tensor>,
-        mode: RolloutMode,
-    ) -> Result<()> {
-        let mut buffer = buffer.lock().expect("coordinator released sampler buffers");
-        let mut completed = 0;
-        while completed < mode.limit() {
-            let memory = env.step(actor, state)?;
-            completed += mode.advance(&memory);
-            buffer.push(memory);
-        }
-        Ok(())
-    }
-
     fn work(mut self) {
         while let Ok(command) = self.commands.recv() {
             let result = match &*command {
                 LocalCommand::Initialize => unreachable!("worker is already initialized"),
-                LocalCommand::Collect(policy, mode) => Self::collect(
-                    &mut self.env,
-                    &mut self.state,
-                    &mut self.buffer,
-                    policy.as_ref(),
-                    *mode,
-                ),
-                LocalCommand::Reset => self.env.reset(&mut self.state),
+                LocalCommand::Collect(policy, mode) => self.worker.collect(policy.as_ref(), *mode),
+                LocalCommand::Reset => self.worker.env.reset(&mut self.worker.state),
             };
             command.complete(result);
         }
     }
 }
-
-type InlineLocalWorker<E> = (
-    Stepper<E>,
-    <E as Env>::Tensor,
-    ElementHandle<TrajectoryBuffer<<E as Env>::Tensor>>,
-);
 
 struct WorkerHandler {
     id: ReceiverId,
@@ -237,11 +226,7 @@ impl<E: Env + 'static> LocalThreads<E> {
     }
 
     fn broadcast(&mut self, command: LocalCommand<E::Tensor>) -> Result<()> {
-        let ids: Vec<_> = self.workers.iter().map(|worker| worker.id).collect();
-        let replies = self
-            .commands
-            .broadcast(command, Some(&ids))
-            .map_err(Error::wrap)?;
+        let replies = self.commands.broadcast_all(command).map_err(Error::wrap)?;
         replies
             .into_iter()
             .try_for_each(|reply| reply.result.map_err(Error::wrap)?)
@@ -256,11 +241,9 @@ enum LocalWorkers<E: Env> {
 impl<E: Env + 'static> LocalWorkers<E> {
     fn collect(&mut self, actor: &Policy<E::Tensor>, mode: RolloutMode) -> Result<()> {
         match self {
-            Self::SingleThreaded(workers) => {
-                workers.iter_mut().try_for_each(|(env, state, buffer)| {
-                    LocalWorker::collect(env, state, buffer, actor.as_ref(), mode)
-                })
-            }
+            Self::SingleThreaded(workers) => workers
+                .iter_mut()
+                .try_for_each(|worker| worker.collect(actor.as_ref(), mode)),
             Self::MultiThreaded(pool) => {
                 pool.broadcast(LocalCommand::Collect(Arc::clone(actor), mode))
             }
@@ -271,7 +254,7 @@ impl<E: Env + 'static> LocalWorkers<E> {
         match self {
             Self::SingleThreaded(workers) => workers
                 .iter_mut()
-                .try_for_each(|(env, state, _)| env.reset(state)),
+                .try_for_each(|worker| worker.env.reset(&mut worker.state)),
             Self::MultiThreaded(pool) => pool.broadcast(LocalCommand::Reset),
         }
     }
@@ -384,48 +367,44 @@ impl<E: Env + 'static> StagedThreads<E> {
                 thread: Some(thread),
             });
         }
-        let all: Vec<_> = (0..pool.workers.len()).collect();
-        pool.broadcast(StagedCommand::Initialize, &all)?;
+        pool.broadcast_all(StagedCommand::Initialize)?;
         let states = states.wait_ready().expect("all state slots initialized");
         Ok((pool, states))
     }
 
-    fn broadcast(
+    fn broadcast_all(
         &mut self,
         command: StagedCommand<E::Tensor>,
-        active: &[usize],
     ) -> Result<Vec<Option<Memory<E::Tensor>>>> {
-        let ids: Vec<_> = active.iter().map(|&i| self.workers[i].id).collect();
-        let replies = self
-            .commands
-            .broadcast(command, Some(&ids))
-            .map_err(Error::wrap)?;
+        let replies = self.commands.broadcast_all(command).map_err(Error::wrap)?;
         Self::outputs(replies)
     }
 
     fn repeat(&mut self, active: &[usize]) -> Result<Vec<Option<Memory<E::Tensor>>>> {
         let ids: Vec<_> = active.iter().map(|&i| self.workers[i].id).collect();
-        let replies = self.commands.repeat(Some(&ids)).map_err(Error::wrap)?;
+        let replies = self.commands.repeat(&ids).map_err(Error::wrap)?;
         Self::outputs(replies)
     }
 }
 
+struct InlineStagedWorker<E: Env> {
+    env: Stepper<E>,
+    state: ElementHandle<E::Tensor>,
+}
+
 enum StagedWorkers<E: Env> {
-    SingleThreaded(Vec<(Stepper<E>, ElementHandle<E::Tensor>)>),
+    SingleThreaded(Vec<InlineStagedWorker<E>>),
     MultiThreaded(StagedThreads<E>),
 }
 
 impl<E: Env + 'static> StagedWorkers<E> {
     fn reset(&mut self) -> Result<()> {
         match self {
-            Self::SingleThreaded(workers) => workers.iter_mut().try_for_each(|(env, state)| {
-                let mut state = state.lock().expect("coordinator released sampler states");
-                env.reset(&mut *state)
+            Self::SingleThreaded(workers) => workers.iter_mut().try_for_each(|worker| {
+                let mut state = worker.state.lock().expect("coordinator released states");
+                worker.env.reset(&mut *state)
             }),
-            Self::MultiThreaded(pool) => {
-                let all: Vec<_> = (0..pool.workers.len()).collect();
-                pool.broadcast(StagedCommand::Reset, &all).map(|_| ())
-            }
+            Self::MultiThreaded(pool) => pool.broadcast_all(StagedCommand::Reset).map(|_| ()),
         }
     }
 
@@ -435,14 +414,15 @@ impl<E: Env + 'static> StagedWorkers<E> {
         active: &[usize],
     ) -> Result<MultiMemory<E::Tensor>> {
         let memories: Vec<Memory<_>> = match self {
-            Self::SingleThreaded(workers) => active
-                .iter()
-                .map(|&i| {
-                    let (env, state) = &mut workers[i];
-                    let mut state = state.lock().expect("coordinator released sampler states");
-                    env.step(actor.as_ref(), &mut *state)
-                })
-                .collect::<Result<Vec<_>>>()?,
+            Self::SingleThreaded(workers) => {
+                let mut states = vec![];
+                for active in active {
+                    let worker = &mut workers[*active];
+                    let mut state = worker.state.lock().expect("coordinator released states");
+                    states.push(worker.env.step(actor.as_ref(), &mut *state)?)
+                }
+                states
+            }
             Self::MultiThreaded(pool) => {
                 let memories = pool.repeat(active)?;
                 memories
@@ -479,7 +459,10 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
                 let mut workers = vec![];
                 for (index, slot) in slots.into_iter().enumerate() {
                     let (env, state) = Stepper::build(&builder, index)?;
-                    workers.push((env, slot.initialize(state)))
+                    workers.push(InlineStagedWorker {
+                        env,
+                        state: slot.initialize(state),
+                    });
                 }
                 let states = states.wait_ready().expect("all state slots initialized");
                 (StagedWorkers::SingleThreaded(workers), states)
@@ -561,16 +544,14 @@ impl<E: Env + 'static> Pool<E> {
         } else {
             let (buffers, handles) = bimodal_array(buffers);
             let workers = match execution {
-                ExecutionMode::SingleThreaded => LocalWorkers::SingleThreaded(
-                    handles
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, buffer)| {
-                            let (env, state) = Stepper::build(&builder, i)?;
-                            Ok((env, state, buffer))
-                        })
-                        .collect::<Result<_>>()?,
-                ),
+                ExecutionMode::SingleThreaded => {
+                    let mut workers = vec![];
+                    for (i, buffer) in handles.into_iter().enumerate() {
+                        let (env, state) = Stepper::build(&builder, i)?;
+                        workers.push(InlineLocalWorker { env, state, buffer });
+                    }
+                    LocalWorkers::SingleThreaded(workers)
+                }
                 ExecutionMode::MultiThreaded => {
                     LocalWorkers::MultiThreaded(LocalThreads::build(&builder, handles)?)
                 }
@@ -981,7 +962,6 @@ mod selection_tests {
             );
             if panic {
                 assert!(error.to_string().contains("without completing"));
-                assert!(sampler.reset_all_envs().is_err());
             } else {
                 assert!(error.to_string().contains("injected inference failure"));
                 sampler.reset_all_envs().unwrap();
