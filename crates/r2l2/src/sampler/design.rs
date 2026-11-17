@@ -9,9 +9,10 @@ use std::{
 };
 
 use bimodal_array::{
-    ArrayHandle, ArrayMap, ElementHandle, bimodal_array, try_bimodal_array_uninit,
+    ArrayHandle, ArrayMap, ElementHandle, ElementInitializer, bimodal_array,
+    try_bimodal_array_uninit,
 };
-use command_barrier::{Broadcaster, ReceiverId};
+use command_barrier::{Broadcaster, ReceiverId, Reply};
 use crossbeam::channel::{Receiver, Sender, unbounded};
 use r2l_core::{
     buffers::{
@@ -271,18 +272,51 @@ struct LocalWorkerPool<E: Env> {
 
 // A retained command owns the policy; repeated broadcasts execute one step.
 enum StagedCommand<T: R2lTensor> {
+    Initialize,
     Step(Policy<T>),
     Reset,
 }
 
+type StagedResult<T> = Result<Option<Memory<T>>>;
+
 struct StagedWorker<E: Env> {
     env: Stepper<E>,
     state: ElementHandle<E::Tensor>,
-    commands: command_barrier::Receiver<StagedCommand<E::Tensor>>,
-    reply_tx: Sender<Result<Option<Memory<E::Tensor>>>>,
+    commands: command_barrier::Receiver<StagedCommand<E::Tensor>, StagedResult<E::Tensor>>,
 }
 
 impl<E: Env> StagedWorker<E> {
+    fn initialize(
+        builder: &EnvBuilderType<E>,
+        index: usize,
+        slot: ElementInitializer<E::Tensor>,
+        mut commands: command_barrier::Receiver<StagedCommand<E::Tensor>, StagedResult<E::Tensor>>,
+    ) -> Option<Self> {
+        let command = commands.recv().ok()?;
+        let initial = match &*command {
+            StagedCommand::Initialize => Stepper::build(builder, index),
+            _ => Err(Error::invalid_state(
+                "initialize staged worker",
+                "expected initialization command",
+            )),
+        };
+        match initial {
+            Ok((env, state)) => {
+                let state = slot.initialize(state);
+                command.complete(Ok(None));
+                Some(Self {
+                    env,
+                    state,
+                    commands,
+                })
+            }
+            Err(error) => {
+                command.complete(Err(error));
+                None
+            }
+        }
+    }
+
     fn work(mut self) {
         while let Ok(command) = self.commands.recv() {
             let result = (|| {
@@ -290,34 +324,27 @@ impl<E: Env> StagedWorker<E> {
                     Error::invalid_state("sampler buffer access", format!("{error:?}"))
                 })?;
                 match &*command {
+                    StagedCommand::Initialize => Err(Error::invalid_state(
+                        "initialize staged worker",
+                        "worker is already initialized",
+                    )),
                     StagedCommand::Step(policy) => {
                         self.env.step(policy.as_ref(), &mut *state).map(Some)
                     }
                     StagedCommand::Reset => self.env.reset(&mut *state).map(|()| None),
                 }
             })();
-            // Results precede acknowledgement. A panic disconnects this
-            // channel, so receiver withdrawal cannot hide a lost worker.
-            if self.reply_tx.send(result).is_err() {
-                break;
-            }
+            command.complete(result);
         }
     }
 }
 
-struct StagedWorkerHandler<E: Env> {
+struct StagedWorkerHandler {
     id: ReceiverId,
-    replies: Receiver<Result<Option<Memory<E::Tensor>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl<E: Env> StagedWorkerHandler<E> {
-    fn wait(&self) -> Result<Option<Memory<E::Tensor>>> {
-        self.replies.recv().map_err(Error::wrap)?
-    }
-}
-
-impl<E: Env> Drop for StagedWorkerHandler<E> {
+impl Drop for StagedWorkerHandler {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -327,21 +354,20 @@ impl<E: Env> Drop for StagedWorkerHandler<E> {
 
 struct StagedThreads<E: Env> {
     // Close receivers before worker handlers join their threads.
-    commands: Broadcaster<StagedCommand<E::Tensor>>,
-    workers: Vec<StagedWorkerHandler<E>>,
+    commands: Broadcaster<StagedCommand<E::Tensor>, StagedResult<E::Tensor>>,
+    workers: Vec<StagedWorkerHandler>,
 }
 
 impl<E: Env + 'static> StagedThreads<E> {
-    fn drain(&self, active: &[usize]) -> Result<Vec<Option<Memory<E::Tensor>>>> {
-        let mut result = Ok(());
-        let mut memories = Vec::with_capacity(active.len());
-        for &index in active {
-            match self.workers[index].wait() {
-                Ok(memory) => memories.push(memory),
-                Err(error) => result = result.and(Err(error)),
-            }
-        }
-        result.map(|()| memories)
+    fn outputs(
+        replies: Vec<Reply<StagedResult<E::Tensor>>>,
+    ) -> Result<Vec<Option<Memory<E::Tensor>>>> {
+        // Broadcast has already awaited every selected guard. Missing completions
+        // and application failures can now be propagated without further draining.
+        replies
+            .into_iter()
+            .map(|reply| reply.result.map_err(Error::wrap)?)
+            .collect()
     }
 
     fn build(builder: &EnvBuilderType<E>) -> Result<(Self, ArrayHandle<E::Tensor>)> {
@@ -356,38 +382,23 @@ impl<E: Env + 'static> StagedThreads<E> {
             let commands = pool.commands.receiver();
             let id = commands.id();
             let builder = builder.clone();
-            let (reply_tx, replies) = unbounded();
             let seed = sample_u64();
             let thread = thread::Builder::new()
                 .spawn(move || {
                     set_seed(seed);
-                    let (env, state) = match Stepper::build(&builder, index) {
-                        Ok(initial) => initial,
-                        Err(error) => {
-                            let _ = reply_tx.send(Err(error));
-                            return;
-                        }
-                    };
-                    let worker = StagedWorker {
-                        env,
-                        state: slot.initialize(state),
-                        commands,
-                        reply_tx,
-                    };
-                    if worker.reply_tx.send(Ok(None)).is_err() {
-                        return;
+                    if let Some(worker) = StagedWorker::initialize(&builder, index, slot, commands)
+                    {
+                        worker.work();
                     }
-                    worker.work();
                 })
                 .map_err(Error::wrap)?;
             pool.workers.push(StagedWorkerHandler {
                 id,
-                replies,
                 thread: Some(thread),
             });
         }
-        // Reuse worker results to preserve the original build/reset error.
-        pool.drain(&(0..pool.workers.len()).collect::<Vec<_>>())?;
+        let all: Vec<_> = (0..pool.workers.len()).collect();
+        pool.broadcast(StagedCommand::Initialize, &all)?;
         let states = states.wait_ready().map_err(Error::wrap)?;
         Ok((pool, states))
     }
@@ -398,16 +409,17 @@ impl<E: Env + 'static> StagedThreads<E> {
         active: &[usize],
     ) -> Result<Vec<Option<Memory<E::Tensor>>>> {
         let ids: Vec<_> = active.iter().map(|&i| self.workers[i].id).collect();
-        self.commands
+        let replies = self
+            .commands
             .broadcast(command, Some(&ids))
             .map_err(Error::wrap)?;
-        self.drain(active)
+        Self::outputs(replies)
     }
 
     fn repeat(&mut self, active: &[usize]) -> Result<Vec<Option<Memory<E::Tensor>>>> {
         let ids: Vec<_> = active.iter().map(|&i| self.workers[i].id).collect();
-        self.commands.repeat(Some(&ids)).map_err(Error::wrap)?;
-        self.drain(active)
+        let replies = self.commands.repeat(Some(&ids)).map_err(Error::wrap)?;
+        Self::outputs(replies)
     }
 }
 
@@ -901,6 +913,54 @@ mod selection_tests {
                 assert!(error.to_string().contains("injected construction failure"));
             }
             assert_eq!(builds.load(Ordering::SeqCst), 3);
+        }
+    }
+
+    #[test]
+    fn typed_step_replies_report_errors_and_panics_after_other_workers_finish() {
+        struct FailingPolicy {
+            calls: AtomicUsize,
+            panic: bool,
+        }
+        impl Actor for FailingPolicy {
+            type Tensor = VecTensor;
+            fn action(&self, observation: VecTensor) -> Result<VecTensor> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    assert!(!self.panic, "injected inference panic");
+                    return Err(Error::invalid_state(
+                        "infer action",
+                        "injected inference failure",
+                    ));
+                }
+                Ok(observation)
+            }
+            fn mode_action(&self, observation: VecTensor) -> Result<VecTensor> {
+                self.action(observation)
+            }
+        }
+        for panic in [false, true] {
+            let (mut sampler, counts) = sampler();
+            let error = sampler
+                .collect_rollouts(FailingPolicy {
+                    calls: AtomicUsize::new(0),
+                    panic,
+                })
+                .unwrap_err();
+            assert_eq!(
+                counts
+                    .iter()
+                    .map(|count| count.load(Ordering::SeqCst))
+                    .sum::<usize>(),
+                1
+            );
+            if panic {
+                assert!(error.to_string().contains("without completing"));
+                assert!(sampler.reset_all_envs().is_err());
+            } else {
+                assert!(error.to_string().contains("injected inference failure"));
+                sampler.reset_all_envs().unwrap();
+                sampler.collect_rollouts(Policy).unwrap();
+            }
         }
     }
 }
