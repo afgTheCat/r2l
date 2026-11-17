@@ -115,6 +115,10 @@ struct InlineLocalWorker<E: Env> {
 }
 
 impl<E: Env> InlineLocalWorker<E> {
+    fn reset(&mut self) -> Result<()> {
+        self.env.reset(&mut self.state)
+    }
+
     fn collect(&mut self, actor: &dyn Actor<Tensor = E::Tensor>, mode: RolloutMode) -> Result<()> {
         let mut buffer = self
             .buffer
@@ -167,7 +171,7 @@ impl<E: Env> LocalWorker<E> {
             let result = match &*command {
                 LocalCommand::Initialize => unreachable!("worker is already initialized"),
                 LocalCommand::Collect(policy, mode) => self.worker.collect(policy.as_ref(), *mode),
-                LocalCommand::Reset => self.worker.env.reset(&mut self.worker.state),
+                LocalCommand::Reset => self.worker.reset(),
             };
             command.complete(result);
         }
@@ -252,9 +256,9 @@ impl<E: Env + 'static> LocalWorkers<E> {
 
     fn reset(&mut self) -> Result<()> {
         match self {
-            Self::SingleThreaded(workers) => workers
-                .iter_mut()
-                .try_for_each(|worker| worker.env.reset(&mut worker.state)),
+            Self::SingleThreaded(workers) => {
+                workers.iter_mut().try_for_each(InlineLocalWorker::reset)
+            }
             Self::MultiThreaded(pool) => pool.broadcast(LocalCommand::Reset),
         }
     }
@@ -274,9 +278,25 @@ enum StagedCommand<T: R2lTensor> {
 
 type StagedResult<T> = Result<Option<Memory<T>>>;
 
-struct StagedWorker<E: Env> {
+struct InlineStagedWorker<E: Env> {
     env: Stepper<E>,
     state: ElementHandle<E::Tensor>,
+}
+
+impl<E: Env> InlineStagedWorker<E> {
+    fn step(&mut self, actor: &dyn Actor<Tensor = E::Tensor>) -> Result<Memory<E::Tensor>> {
+        let mut state = self.state.lock().expect("coordinator released states");
+        self.env.step(actor, &mut *state)
+    }
+
+    fn reset(&mut self) -> Result<()> {
+        let mut state = self.state.lock().expect("coordinator released states");
+        self.env.reset(&mut *state)
+    }
+}
+
+struct StagedWorker<E: Env> {
+    worker: InlineStagedWorker<E>,
     commands: command_barrier::Receiver<StagedCommand<E::Tensor>, StagedResult<E::Tensor>>,
 }
 
@@ -297,8 +317,7 @@ impl<E: Env> StagedWorker<E> {
                 let state = slot.initialize(state);
                 command.complete(Ok(None));
                 Some(Self {
-                    env,
-                    state,
+                    worker: InlineStagedWorker { env, state },
                     commands,
                 })
             }
@@ -311,13 +330,10 @@ impl<E: Env> StagedWorker<E> {
 
     fn work(mut self) {
         while let Ok(command) = self.commands.recv() {
-            let mut state = self.state.lock().expect("coordinator released states");
             let result = match &*command {
                 StagedCommand::Initialize => unreachable!("worker is already initialized"),
-                StagedCommand::Step(policy) => {
-                    self.env.step(policy.as_ref(), &mut *state).map(Some)
-                }
-                StagedCommand::Reset => self.env.reset(&mut *state).map(|()| None),
+                StagedCommand::Step(policy) => self.worker.step(policy.as_ref()).map(Some),
+                StagedCommand::Reset => self.worker.reset().map(|()| None),
             };
             command.complete(result);
         }
@@ -387,11 +403,6 @@ impl<E: Env + 'static> StagedThreads<E> {
     }
 }
 
-struct InlineStagedWorker<E: Env> {
-    env: Stepper<E>,
-    state: ElementHandle<E::Tensor>,
-}
-
 enum StagedWorkers<E: Env> {
     SingleThreaded(Vec<InlineStagedWorker<E>>),
     MultiThreaded(StagedThreads<E>),
@@ -400,10 +411,9 @@ enum StagedWorkers<E: Env> {
 impl<E: Env + 'static> StagedWorkers<E> {
     fn reset(&mut self) -> Result<()> {
         match self {
-            Self::SingleThreaded(workers) => workers.iter_mut().try_for_each(|worker| {
-                let mut state = worker.state.lock().expect("coordinator released states");
-                worker.env.reset(&mut *state)
-            }),
+            Self::SingleThreaded(workers) => {
+                workers.iter_mut().try_for_each(InlineStagedWorker::reset)
+            }
             Self::MultiThreaded(pool) => pool.broadcast_all(StagedCommand::Reset).map(|_| ()),
         }
     }
@@ -417,9 +427,7 @@ impl<E: Env + 'static> StagedWorkers<E> {
             Self::SingleThreaded(workers) => {
                 let mut states = vec![];
                 for active in active {
-                    let worker = &mut workers[*active];
-                    let mut state = worker.state.lock().expect("coordinator released states");
-                    states.push(worker.env.step(actor.as_ref(), &mut *state)?)
+                    states.push(workers[*active].step(actor.as_ref())?)
                 }
                 states
             }
