@@ -112,25 +112,6 @@ struct WorkerThread<C> {
 }
 
 impl<C: Send + 'static> WorkerThread<C> {
-    fn spawn(run: impl FnOnce(Receiver<C>, Sender<Result<()>>) + Send + 'static) -> Result<Self> {
-        let (commands, requests) = unbounded();
-        let (replies, responses) = unbounded();
-        let seed = sample_u64();
-        let thread = thread::Builder::new()
-            .spawn(move || {
-                set_seed(seed);
-                run(requests, replies);
-            })
-            .map_err(Error::wrap)?;
-        let worker = Self {
-            commands: Some(commands),
-            replies: responses,
-            thread: Some(thread),
-        };
-        worker.wait()?;
-        Ok(worker)
-    }
-
     fn send(&self, command: C) -> Result<()> {
         self.commands
             .as_ref()
@@ -184,6 +165,7 @@ impl<E: Env> LocalWorker<E> {
     }
 }
 
+#[derive(Clone)]
 enum LocalCommand<T: R2lTensor> {
     Collect(Policy<T>, RolloutMode),
     Reset,
@@ -199,27 +181,46 @@ impl<E: Env + 'static> LocalWorkerHandler<E> {
         index: usize,
         buffer: ElementHandle<TrajectoryBuffer<E::Tensor>>,
     ) -> Result<Self> {
-        let thread = WorkerThread::spawn(move |commands, replies| {
-            let mut worker = match LocalWorker::build(&builder, index, buffer) {
-                Ok(worker) => worker,
-                Err(error) => {
-                    let _ = replies.send(Err(error));
-                    return;
-                }
+        let thread = {
+            let (commands, requests) = unbounded();
+            let (replies, responses) = unbounded();
+            let seed = sample_u64();
+            let thread = thread::Builder::new()
+                .spawn(move || {
+                    set_seed(seed);
+                    (move |commands, replies| {
+                        let mut worker = match LocalWorker::build(&builder, index, buffer) {
+                            Ok(worker) => worker,
+                            Err(error) => {
+                                let _ = replies.send(Err(error));
+                                return;
+                            }
+                        };
+                        if replies.send(Ok(())).is_err() {
+                            return;
+                        }
+                        while let Ok(command) = commands.recv() {
+                            let result = match command {
+                                LocalCommand::Collect(policy, mode) => {
+                                    worker.collect(policy.as_ref(), mode)
+                                }
+                                LocalCommand::Reset => worker.env.reset(&mut worker.state),
+                            };
+                            if replies.send(result).is_err() {
+                                break;
+                            }
+                        }
+                    })(requests, replies);
+                })
+                .map_err(Error::wrap)?;
+            let worker = WorkerThread {
+                commands: Some(commands),
+                replies: responses,
+                thread: Some(thread),
             };
-            if replies.send(Ok(())).is_err() {
-                return;
-            }
-            while let Ok(command) = commands.recv() {
-                let result = match command {
-                    LocalCommand::Collect(policy, mode) => worker.collect(policy.as_ref(), mode),
-                    LocalCommand::Reset => worker.env.reset(&mut worker.state),
-                };
-                if replies.send(result).is_err() {
-                    break;
-                }
-            }
-        })?;
+            worker.wait()?;
+            Ok(worker)
+        }?;
         Ok(Self { thread })
     }
 }
@@ -236,7 +237,7 @@ impl<E: Env + 'static> LocalWorkers<E> {
                 .iter_mut()
                 .try_for_each(|w| w.collect(actor.as_ref(), mode)),
             Self::MultiThreaded(workers) => {
-                Self::dispatch(workers, || LocalCommand::Collect(Arc::clone(actor), mode))
+                Self::dispatch(workers, LocalCommand::Collect(Arc::clone(actor), mode))
             }
         }
     }
@@ -246,15 +247,15 @@ impl<E: Env + 'static> LocalWorkers<E> {
             Self::SingleThreaded(workers) => workers
                 .iter_mut()
                 .try_for_each(|w| w.env.reset(&mut w.state)),
-            Self::MultiThreaded(workers) => Self::dispatch(workers, || LocalCommand::Reset),
+            Self::MultiThreaded(workers) => Self::dispatch(workers, LocalCommand::Reset),
         }
     }
 
-    fn dispatch(
-        workers: &[LocalWorkerHandler<E>],
-        mut command: impl FnMut() -> LocalCommand<E::Tensor>,
-    ) -> Result<()> {
-        let dispatched: Vec<_> = workers.iter().map(|w| w.thread.send(command())).collect();
+    fn dispatch(workers: &[LocalWorkerHandler<E>], command: LocalCommand<E::Tensor>) -> Result<()> {
+        let dispatched: Vec<_> = workers
+            .iter()
+            .map(|w| w.thread.send(command.clone()))
+            .collect();
         let mut result = Ok(());
         // Drain every successful dispatch, including when another worker failed.
         for (worker, sent) in workers.iter().zip(dispatched) {
