@@ -9,8 +9,7 @@ use std::{
 };
 
 use bimodal_array::{
-    ArrayHandle, ArrayMap, ElementHandle, ElementInitializer, bimodal_array,
-    try_bimodal_array_uninit,
+    ArrayHandle, ArrayMap, ElementHandle, ElementInitializer, bimodal_array, bimodal_array_uninit,
 };
 use command_barrier::{Broadcaster, ReceiverId, Reply};
 use r2l_core::{
@@ -124,14 +123,11 @@ impl<E: Env> LocalWorker<E> {
         mut commands: command_barrier::Receiver<LocalCommand<E::Tensor>, Result<()>>,
     ) -> Option<Self> {
         let command = commands.recv().ok()?;
-        let initial = match &*command {
-            LocalCommand::Initialize => Stepper::build(builder, index),
-            _ => Err(Error::invalid_state(
-                "initialize local worker",
-                "expected initialization command",
-            )),
-        };
-        match initial {
+        assert!(
+            matches!(&*command, LocalCommand::Initialize),
+            "expected initialization command"
+        );
+        match Stepper::build(builder, index) {
             Ok((env, state)) => {
                 command.complete(Ok(()));
                 Some(Self {
@@ -155,9 +151,7 @@ impl<E: Env> LocalWorker<E> {
         actor: &dyn Actor<Tensor = E::Tensor>,
         mode: RolloutMode,
     ) -> Result<()> {
-        let mut buffer = buffer
-            .lock()
-            .map_err(|error| Error::invalid_state("sampler buffer access", format!("{error:?}")))?;
+        let mut buffer = buffer.lock().expect("coordinator released sampler buffers");
         let mut completed = 0;
         while completed < mode.limit() {
             let memory = env.step(actor, state)?;
@@ -170,10 +164,7 @@ impl<E: Env> LocalWorker<E> {
     fn work(mut self) {
         while let Ok(command) = self.commands.recv() {
             let result = match &*command {
-                LocalCommand::Initialize => Err(Error::invalid_state(
-                    "initialize local worker",
-                    "worker is already initialized",
-                )),
+                LocalCommand::Initialize => unreachable!("worker is already initialized"),
                 LocalCommand::Collect(policy, mode) => Self::collect(
                     &mut self.env,
                     &mut self.state,
@@ -314,14 +305,11 @@ impl<E: Env> StagedWorker<E> {
         mut commands: command_barrier::Receiver<StagedCommand<E::Tensor>, StagedResult<E::Tensor>>,
     ) -> Option<Self> {
         let command = commands.recv().ok()?;
-        let initial = match &*command {
-            StagedCommand::Initialize => Stepper::build(builder, index),
-            _ => Err(Error::invalid_state(
-                "initialize staged worker",
-                "expected initialization command",
-            )),
-        };
-        match initial {
+        assert!(
+            matches!(&*command, StagedCommand::Initialize),
+            "expected initialization command"
+        );
+        match Stepper::build(builder, index) {
             Ok((env, state)) => {
                 let state = slot.initialize(state);
                 command.complete(Ok(None));
@@ -340,21 +328,14 @@ impl<E: Env> StagedWorker<E> {
 
     fn work(mut self) {
         while let Ok(command) = self.commands.recv() {
-            let result = (|| {
-                let mut state = self.state.lock().map_err(|error| {
-                    Error::invalid_state("sampler buffer access", format!("{error:?}"))
-                })?;
-                match &*command {
-                    StagedCommand::Initialize => Err(Error::invalid_state(
-                        "initialize staged worker",
-                        "worker is already initialized",
-                    )),
-                    StagedCommand::Step(policy) => {
-                        self.env.step(policy.as_ref(), &mut *state).map(Some)
-                    }
-                    StagedCommand::Reset => self.env.reset(&mut *state).map(|()| None),
+            let mut state = self.state.lock().expect("coordinator released states");
+            let result = match &*command {
+                StagedCommand::Initialize => unreachable!("worker is already initialized"),
+                StagedCommand::Step(policy) => {
+                    self.env.step(policy.as_ref(), &mut *state).map(Some)
                 }
-            })();
+                StagedCommand::Reset => self.env.reset(&mut *state).map(|()| None),
+            };
             command.complete(result);
         }
     }
@@ -383,9 +364,7 @@ impl<E: Env + 'static> StagedThreads<E> {
             commands: Broadcaster::new(),
             workers: Vec::new(),
         };
-        let (states, slots) = try_bimodal_array_uninit(builder.num_envs()).map_err(|error| {
-            Error::invalid_state("initialize sampler states", format!("{error:?}"))
-        })?;
+        let (states, slots) = bimodal_array_uninit(builder.num_envs());
         for (index, slot) in slots.into_iter().enumerate() {
             let commands = pool.commands.receiver();
             let id = commands.id();
@@ -407,7 +386,7 @@ impl<E: Env + 'static> StagedThreads<E> {
         }
         let all: Vec<_> = (0..pool.workers.len()).collect();
         pool.broadcast(StagedCommand::Initialize, &all)?;
-        let states = states.wait_ready().map_err(Error::wrap)?;
+        let states = states.wait_ready().expect("all state slots initialized");
         Ok((pool, states))
     }
 
@@ -440,9 +419,7 @@ impl<E: Env + 'static> StagedWorkers<E> {
     fn reset(&mut self) -> Result<()> {
         match self {
             Self::SingleThreaded(workers) => workers.iter_mut().try_for_each(|(env, state)| {
-                let mut state = state.lock().map_err(|error| {
-                    Error::invalid_state("sampler buffer access", format!("{error:?}"))
-                })?;
+                let mut state = state.lock().expect("coordinator released sampler states");
                 env.reset(&mut *state)
             }),
             Self::MultiThreaded(pool) => {
@@ -456,38 +433,29 @@ impl<E: Env + 'static> StagedWorkers<E> {
         &mut self,
         actor: &Policy<E::Tensor>,
         active: &[usize],
-        first: bool,
-    ) -> Result<Vec<Memory<E::Tensor>>> {
-        match self {
+    ) -> Result<MultiMemory<E::Tensor>> {
+        let memories: Vec<Memory<_>> = match self {
             Self::SingleThreaded(workers) => active
                 .iter()
                 .map(|&i| {
                     let (env, state) = &mut workers[i];
-                    let mut state = state.lock().map_err(|error| {
-                        Error::invalid_state("sampler buffer access", format!("{error:?}"))
-                    })?;
+                    let mut state = state.lock().expect("coordinator released sampler states");
                     env.step(actor.as_ref(), &mut *state)
                 })
-                .collect(),
+                .collect::<Result<Vec<_>>>()?,
             Self::MultiThreaded(pool) => {
-                let memories = if first {
-                    pool.broadcast(StagedCommand::Step(Arc::clone(actor)), active)?
-                } else {
-                    pool.repeat(active)?
-                };
+                let memories = pool.repeat(active)?;
                 memories
                     .into_iter()
-                    .map(|memory| {
-                        memory.ok_or_else(|| {
-                            Error::invalid_state(
-                                "staged collection",
-                                "selected worker returned no transition",
-                            )
-                        })
-                    })
+                    .map(|memory| memory.expect("step returns a transition"))
                     .collect()
             }
+        };
+        let mut batch = MultiMemory::with_capacity(memories.len());
+        for memory in memories {
+            batch.push_memory(memory);
         }
+        Ok(batch)
     }
 }
 
@@ -499,17 +467,44 @@ struct StagedWorkerPool<E: Env> {
 }
 
 impl<E: Env + 'static> StagedWorkerPool<E> {
-    fn normalize_states(
-        states: &mut ArrayHandle<E::Tensor>,
-        normalizer: &Normalizer,
-        active: &[usize],
-    ) -> Result<()> {
-        let mut states = states
-            .lock()
-            .map_err(|error| Error::invalid_state("sampler buffer access", format!("{error:?}")))?;
+    fn new(
+        builder: EnvBuilderType<E>,
+        execution: ExecutionMode,
+        buffers: Vec<TrajectoryBuffer<E::Tensor>>,
+        obs_normalizer: Normalizer,
+    ) -> Result<Self> {
+        let (workers, states) = match execution {
+            ExecutionMode::SingleThreaded => {
+                let (states, slots) = bimodal_array_uninit(builder.num_envs());
+                let mut workers = vec![];
+                for (index, slot) in slots.into_iter().enumerate() {
+                    let (env, state) = Stepper::build(&builder, index)?;
+                    workers.push((env, slot.initialize(state)))
+                }
+                let states = states.wait_ready().expect("all state slots initialized");
+                (StagedWorkers::SingleThreaded(workers), states)
+            }
+            ExecutionMode::MultiThreaded => {
+                let (workers, states) = StagedThreads::build(&builder)?;
+                (StagedWorkers::MultiThreaded(workers), states)
+            }
+        };
+        let mut pool = StagedWorkerPool {
+            states,
+            workers,
+            buffers,
+            obs_normalizer,
+        };
+        pool.normalize_states(&(0..builder.num_envs()).collect::<Vec<_>>())?;
+        Ok(pool)
+    }
+
+    fn normalize_states(&mut self, active: &[usize]) -> Result<()> {
+        let mut states = self.states.lock().expect("workers released sampler states");
         // Inactive episode-bound workers already hold normalized observations.
         let mut observations: Vec<_> = active.iter().map(|&i| states[i].clone()).collect();
-        normalizer.apply_slice_in_place(&mut observations)?;
+        self.obs_normalizer
+            .apply_slice_in_place(&mut observations)?;
         for (&index, observation) in active.iter().zip(observations) {
             states[index] = observation;
         }
@@ -517,7 +512,9 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
     }
 
     fn collect(&mut self, actor: &Policy<E::Tensor>, mode: RolloutMode) -> Result<()> {
-        let mut first = true;
+        if let StagedWorkers::MultiThreaded(pool) = &mut self.workers {
+            pool.commands.set(StagedCommand::Step(Arc::clone(actor)));
+        }
         let read_only = self.obs_normalizer.with_mode(NormalizerMode::ReadOnly);
         let mut completed = vec![0; self.buffers.len()];
         loop {
@@ -529,13 +526,8 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
             if active.is_empty() {
                 return Ok(());
             }
-            let memories = self.workers.step(actor, &active, first)?;
-            first = false;
-            Self::normalize_states(&mut self.states, &self.obs_normalizer, &active)?;
-            let mut batch = MultiMemory::with_capacity(memories.len());
-            for memory in memories {
-                batch.push_memory(memory);
-            }
+            let mut batch = self.workers.step(actor, &active)?;
+            self.normalize_states(&active)?;
             // Terminal observations differ from the reset observations in states.
             read_only.apply_slice_in_place(batch.next_states_mut())?;
             for (index, memory) in active.into_iter().zip(batch.into_stored_memories_iter()) {
@@ -547,11 +539,7 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
 
     fn reset(&mut self) -> Result<()> {
         self.workers.reset()?;
-        Self::normalize_states(
-            &mut self.states,
-            &self.obs_normalizer,
-            &(0..self.buffers.len()).collect::<Vec<_>>(),
-        )
+        self.normalize_states(&(0..self.buffers.len()).collect::<Vec<_>>())
     }
 }
 
@@ -568,39 +556,7 @@ impl<E: Env + 'static> Pool<E> {
     ) -> Result<Self> {
         let buffers = vec![TrajectoryBuffer::default(); builder.num_envs()];
         if let Some(obs_normalizer) = normalizer {
-            let (workers, states) = match execution {
-                ExecutionMode::SingleThreaded => {
-                    let (states, slots) =
-                        try_bimodal_array_uninit(builder.num_envs()).map_err(|error| {
-                            Error::invalid_state("initialize sampler states", format!("{error:?}"))
-                        })?;
-                    let workers = slots
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, slot)| {
-                            let (env, state) = Stepper::build(&builder, index)?;
-                            Ok((env, slot.initialize(state)))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    let states = states.wait_ready().map_err(Error::wrap)?;
-                    (StagedWorkers::SingleThreaded(workers), states)
-                }
-                ExecutionMode::MultiThreaded => {
-                    let (workers, states) = StagedThreads::build(&builder)?;
-                    (StagedWorkers::MultiThreaded(workers), states)
-                }
-            };
-            let mut pool = StagedWorkerPool {
-                states,
-                workers,
-                buffers,
-                obs_normalizer,
-            };
-            StagedWorkerPool::<E>::normalize_states(
-                &mut pool.states,
-                &pool.obs_normalizer,
-                &(0..builder.num_envs()).collect::<Vec<_>>(),
-            )?;
+            let pool = StagedWorkerPool::new(builder, execution, buffers, obs_normalizer)?;
             Ok(Self::Staged(pool))
         } else {
             let (buffers, handles) = bimodal_array(buffers);
@@ -623,20 +579,19 @@ impl<E: Env + 'static> Pool<E> {
         }
     }
 
-    fn with_buffers(
-        &mut self,
-        apply: impl FnOnce(&mut [TrajectoryBuffer<E::Tensor>]),
-    ) -> Result<()> {
+    fn with_buffers(&mut self, apply: impl FnOnce(&mut [TrajectoryBuffer<E::Tensor>])) {
         match self {
-            Self::Local(pool) => apply(&mut pool.buffers.lock().map_err(|error| {
-                Error::invalid_state("sampler buffer access", format!("{error:?}"))
-            })?),
+            Self::Local(pool) => apply(
+                &mut pool
+                    .buffers
+                    .lock()
+                    .expect("workers released sampler buffers"),
+            ),
             Self::Staged(pool) => apply(&mut pool.buffers),
         }
-        Ok(())
     }
 
-    fn clear(&mut self) -> Result<()> {
+    fn clear(&mut self) {
         self.with_buffers(|buffers| buffers.iter_mut().for_each(TrajectoryBuffer::clear))
     }
 }
@@ -661,6 +616,8 @@ pub(crate) struct RolloutSampler<E: Env> {
     reward_normalizer: Option<RewardNormalizer>,
 }
 
+// Core Sampler currently accepts any Actor + Clone; it cannot express Sync.
+// Keep this prototype API inherent until the core policy boundary is redesigned.
 impl<E: Env + 'static> RolloutSampler<E> {
     /// Builds workers and resets their environments once.
     ///
@@ -686,13 +643,9 @@ impl<E: Env + 'static> RolloutSampler<E> {
             reward_normalizer,
         })
     }
-}
 
-// Core Sampler currently accepts any Actor + Clone; it cannot express Sync.
-// Keep this prototype API inherent until the core policy boundary is redesigned.
-impl<E: Env + 'static> RolloutSampler<E> {
     fn reset_all_envs(&mut self) -> Result<()> {
-        self.pool.clear()?;
+        self.pool.clear();
         match &mut self.pool {
             Pool::Local(pool) => pool.workers.reset()?,
             Pool::Staged(pool) => pool.reset()?,
@@ -704,7 +657,7 @@ impl<E: Env + 'static> RolloutSampler<E> {
     }
 
     fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Sync>(&mut self, actor: A) -> Result<()> {
-        self.pool.clear()?;
+        self.pool.clear();
         let actor: Policy<E::Tensor> = Arc::new(actor);
         match &mut self.pool {
             Pool::Local(pool) => pool.workers.collect(&actor, self.mode),
@@ -712,7 +665,7 @@ impl<E: Env + 'static> RolloutSampler<E> {
         }?;
         if let Some(normalizer) = &mut self.reward_normalizer {
             self.pool
-                .with_buffers(|buffers| normalizer.normalize(buffers))?;
+                .with_buffers(|buffers| normalizer.normalize(buffers));
         }
         Ok(())
     }
