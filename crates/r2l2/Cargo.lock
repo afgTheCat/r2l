@@ -342,8 +342,6 @@ dependencies = [
 [[package]]
 name = "bimodal-array"
 version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fef7cc7b5e1d579b3fce2b5be1f8c786948a2d11996c16e4b2039bee7414c6a3"
 
 [[package]]
 name = "bindgen"
@@ -1138,6 +1136,13 @@ checksum = "cfc320937d09e6de266b31b9afb480f197d7a861be86be7cb2ea7e5d1bfffc5e"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "command_barrier"
+version = "0.1.0"
+dependencies = [
+ "dashmap",
 ]
 
 [[package]]
@@ -2159,6 +2164,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dashmap"
+version = "6.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6361d5c062261c78a176addb82d4c821ae42bed6089de0e12603cd25de2059c"
+dependencies = [
+ "cfg-if",
+ "crossbeam-utils",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3101,6 +3120,12 @@ checksum = "43a3c133739dddd0d2990f9a4bdf8eb4b21ef50e4851ca85ab661199821d510e"
 dependencies = [
  "ahash",
 ]
+
+[[package]]
+name = "hashbrown"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 
 [[package]]
 name = "hashbrown"
@@ -4827,6 +4852,7 @@ dependencies = [
  "burn",
  "candle-core",
  "candle-nn",
+ "command_barrier",
  "crossbeam",
  "csv",
  "derive_more",

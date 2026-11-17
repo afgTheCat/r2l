@@ -10,6 +10,7 @@ license = "MIT"
 resolver = "3"
 
 [dependencies]
+command_barrier = { path = "../../../command_barrier" }
 crossbeam = { version = "0.8.5" }
 r2l-gym = { path = "../r2l-gym", version = "0.0.3", optional = true }
 r2l-core = { path = "../r2l-core", version = "0.0.3" }
@@ -20,7 +21,7 @@ burn = { version = "0.22.0", default-features = false, features = ["std", "rayon
 r2l-distributions = { path = "../r2l-distributions", version = "0.0.3" }
 rand = "0.10.3"
 derive_more = "2.1.1"
-bimodal-array = { version = "0.1.4" }
+bimodal-array = { path = "../../../bimodal-array", version = "0.1.4" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 yaml_serde = { version = "0.10.7" }
 itertools = { version = "0.15.0" }
