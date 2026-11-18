@@ -1,7 +1,8 @@
 //! Run with `cargo run --manifest-path crates/r2l2/Cargo.toml --example checkpoint_roundtrip`.
 mod support;
 
-use r2l_core::{HookResult, on_policy::algorithm::OnPolicyAlgorithmHooks};
+use r2l_core::HookResult;
+use r2l2::OnPolicyAlgorithmHooks;
 use r2l2::{
     Checkpoint, EnvBuilderType, Error, ObsNormalizerConfig, PPOBuilder, SamplerExecutionMode,
     Training, TrainingLimit,
@@ -30,7 +31,7 @@ fn main() -> Result<(), Error> {
         .build()?;
 
     // the question here is, should we hide the env type?
-    // OnPolicyAlgorithm<PPO<PolicyValueLearner, LearningHook<PPOSettings>>, RolloutSampler<SamplerHook<CounterEnv>>, OnPolicyTrainingHooks<CounterEnv>>
+    // OnPolicyAlgorithm<PPO<PolicyValueLearner, LearningHook<PPOSettings>>, RolloutSampler<CounterEnv>, OnPolicyTrainingHooks<CounterEnv>>
 
     // Execute one complete iteration using the unchanged core lifecycle contract.
     // A production integration could instead stop at this boundary through control hooks.

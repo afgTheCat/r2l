@@ -67,10 +67,11 @@ impl FromStr for ActivationFunction {
 /// A policy-like object that can choose an action for one observation.
 ///
 /// Actors are the inference-time surface used by samplers. They must be
-/// sendable so rollout collection can move them into worker threads.
+/// Send and Sync so rollout collection can move them into worker threads or
+/// share one actor across workers.
 /// Built-in policies accept one flattened observation row `[1, features]` and
 /// return `[1, actions]`; `ActorWrapper` adapts these rows to environment tensors.
-pub trait Actor: Send + 'static {
+pub trait Actor: Send + Sync + 'static {
     /// Tensor type accepted as observations and returned as actions.
     type Tensor: R2lTensor;
 

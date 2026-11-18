@@ -1,10 +1,7 @@
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 
-use r2l_core::{
-    HookResult,
-    buffers::TrajectoryBatch,
-    on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler},
-};
+use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler};
+use r2l_core::{HookResult, buffers::TrajectoryBatch};
 use serde::{Deserialize, Serialize};
 
 use crate::sampler::RolloutMode;

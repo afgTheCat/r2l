@@ -24,7 +24,9 @@ pub enum DistributionKind<N: Network, P: TensorParameter<N::Tensor> = <N as Netw
     Composite(Composite<N, P>),
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> DistributionKind<N, P> {
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync>
+    DistributionKind<N, P>
+{
     /// Builds distributions for an action space using caller-supplied parameter factories.
     ///
     /// `network` builds one network for each leaf, receiving its parameter prefix
@@ -119,7 +121,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Dist
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Actor
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Actor
     for DistributionKind<N, P>
 {
     type Tensor = N::Tensor;
@@ -132,7 +134,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Acto
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Policy
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Policy
     for DistributionKind<N, P>
 {
     fn for_inference(&self) -> Self {

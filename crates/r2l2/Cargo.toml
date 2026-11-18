@@ -11,7 +11,6 @@ resolver = "3"
 
 [dependencies]
 command_barrier = { path = "../../../command_barrier" }
-crossbeam = { version = "0.8.5" }
 r2l-gym = { path = "../r2l-gym", version = "0.0.3", optional = true }
 r2l-core = { path = "../r2l-core", version = "0.0.3" }
 r2l-agents = { path = "../r2l-agents", version = "0.0.3" }

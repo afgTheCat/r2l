@@ -1,5 +1,3 @@
-use std::num::NonZeroUsize;
-
 use r2l_core::{
     Shape,
     env::{Env, EnvBuilderType},
@@ -7,9 +5,9 @@ use r2l_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::OnPolicySampler;
 use crate::normalizer::{Normalizer, NormalizerMode};
 use crate::sampler::{RolloutMode, SamplerExecutionMode};
-use crate::{OnPolicySampler, SamplerHook, utils::RewardNormalizer};
 
 /// Controls observation normalization and optional clipping after normalization.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -92,21 +90,16 @@ impl SamplerConfiguration {
         env_builder: &EnvBuilderType<E>,
         obs_normalizer: Option<Normalizer>,
     ) -> Result<OnPolicySampler<E>, Error> {
-        let reward_normalizer = match self.reward_normalizer {
+        let reward_normalization = match self.reward_normalizer {
             RewardNormalizerConfig::Disabled => None,
-            RewardNormalizerConfig::Enabled { gamma, clip_reward } => Some(RewardNormalizer::new(
-                NonZeroUsize::new(env_builder.num_envs())
-                    .expect("environment builders are nonempty"),
-                gamma,
-                clip_reward,
-            )),
+            RewardNormalizerConfig::Enabled { gamma, clip_reward } => Some((gamma, clip_reward)),
         };
-        let hook = SamplerHook::new(self.rollout_mode, reward_normalizer);
-        match obs_normalizer {
-            Some(normalizer) => {
-                OnPolicySampler::build_staged(env_builder, hook, self.execution_mode, normalizer)
-            }
-            None => OnPolicySampler::build_direct(env_builder, hook, self.execution_mode),
-        }
+        OnPolicySampler::new(
+            env_builder.clone(),
+            self.execution_mode,
+            self.rollout_mode,
+            obs_normalizer,
+            reward_normalization,
+        )
     }
 }

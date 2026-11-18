@@ -95,12 +95,4 @@ impl RewardNormalizer {
     pub(crate) fn reset_returns(&mut self) {
         self.reward_accumulator.fill(0.0);
     }
-
-    pub(crate) fn gamma(&self) -> f32 {
-        self.gamma
-    }
-
-    pub(crate) fn clip_reward(&self) -> f32 {
-        self.clip_reward
-    }
 }

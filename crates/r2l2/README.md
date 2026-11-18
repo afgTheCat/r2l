@@ -9,7 +9,7 @@ local `r2l-core`, `r2l-agents`, `r2l-distributions`, and optionally `r2l-gym`.
 ## Start here
 
 - [src/training.rs](src/training.rs): the connected `Training<A, E>` assembly and
-  conversions to/from the generic core algorithm.
+  conversions to/from the r2l2 algorithm.
 - [src/builders/mod.rs](src/builders/mod.rs): builders now return the assembly and
   retain construction information instead of reconstructing it from live objects.
 - [src/hooks/on_policy/mod.rs](src/hooks/on_policy/mod.rs): lifecycle hooks depend
@@ -35,26 +35,26 @@ Training<A, E>
                  │ into_algorithm()
                  ▼
 OnPolicyAlgorithm<A, OnPolicySampler<E>, OnPolicyTrainingHooks<E>>
-                 │ core training loop; then Training::from_algorithm(...)
+                 │ training loop; then Training::from_algorithm(...)
                  ▼
 Training<A, E>
 ```
 
-`TrainingAlgorithm<A, E>` names the fully assembled core type. PPO/A2C and backend
+`TrainingAlgorithm<A, E>` names the fully assembled execution type. PPO/A2C and backend
 selection remain encoded within `A`; this prototype does not erase the backend or
-environment type. Core execution, hook order, actor adaptation, and learning remain
+environment type. Execution, hook order, actor adaptation, and learning remain
 unchanged.
 
 The assembly has private fields and read-only accessors. Construction connects
 observation statistics once, providing update access to the training sampler and
 read-only access to evaluation. Learning, lifecycle hooks, and evaluation similarly
-share one progress object. Converting into or back from the core algorithm moves
+share one progress object. Converting into or back from the r2l2 algorithm moves
 components without cloning or rebuilding them.
 
 The retained construction metadata travels in the lifecycle hooks so it survives
-consumption into core's three components. This is a deliberate prototype tradeoff:
+consumption into the three execution components. This is a deliberate prototype tradeoff:
 it avoids a separate context token or a change to core. The metadata is immutable
-through the assembly API. Core exposes mutable components; callers that edit
+through the assembly API. The execution loop exposes mutable components; callers that edit
 settings or replace components there must not assume the retained recipe still
 matches. Supporting arbitrary edits and validating rewiring is future work.
 
@@ -123,3 +123,9 @@ The example writes a checkpoint under the system temporary directory and prints
 its location. An optional first argument supplies a new checkpoint directory whose
 parent already exists. None of these commands requires adding `r2l2` to the parent
 workspace or changing another crate.
+
+The built-in sampler now uses retained commands and explicit worker selection.
+Its local and staged pools live in three files under `src/sampler`. Sampler hooks
+have been removed; rollout bounds and reward normalization belong to the sampler.
+Training uses the core execution interfaces directly. Core actors are Send + Sync,
+so collection can share an actor across workers without a compatibility adapter.

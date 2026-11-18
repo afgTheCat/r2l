@@ -49,7 +49,7 @@ impl<N: Network> Categorical<N> {
     }
 }
 
-impl<T: DistributionTensor, N: Network<Tensor = T>> Actor for Categorical<N> {
+impl<T: DistributionTensor, N: Network<Tensor = T> + Sync> Actor for Categorical<N> {
     type Tensor = T;
 
     fn action(&self, observation: Self::Tensor) -> Result<Self::Tensor> {
@@ -71,7 +71,7 @@ impl<T: DistributionTensor, N: Network<Tensor = T>> Actor for Categorical<N> {
     }
 }
 
-impl<T: DistributionTensor, N: Network<Tensor = T>> Policy for Categorical<N> {
+impl<T: DistributionTensor, N: Network<Tensor = T> + Sync> Policy for Categorical<N> {
     fn for_inference(&self) -> Self {
         Self {
             logits: self.logits.for_inference(),

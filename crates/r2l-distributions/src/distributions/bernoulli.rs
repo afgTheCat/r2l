@@ -29,7 +29,7 @@ impl<N: Network> MultiBernoulli<N> {
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>> Actor for MultiBernoulli<N> {
+impl<N: Network<Tensor: DistributionTensor> + Sync> Actor for MultiBernoulli<N> {
     type Tensor = N::Tensor;
 
     fn action(&self, observation: Self::Tensor) -> Result<Self::Tensor> {
@@ -68,7 +68,7 @@ impl<N: Network<Tensor: DistributionTensor>> Actor for MultiBernoulli<N> {
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>> Policy for MultiBernoulli<N> {
+impl<N: Network<Tensor: DistributionTensor> + Sync> Policy for MultiBernoulli<N> {
     fn for_inference(&self) -> Self {
         Self {
             logits: self.logits.for_inference(),

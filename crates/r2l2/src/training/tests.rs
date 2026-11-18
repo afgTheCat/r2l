@@ -5,10 +5,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use r2l_core::{
-    HookResult, env::EnvBuilderType, models::ToSafetensors,
-    on_policy::algorithm::OnPolicyAlgorithmHooks,
-};
+use r2l_core::on_policy::algorithm::OnPolicyAlgorithmHooks;
+use r2l_core::{HookResult, env::EnvBuilderType, models::ToSafetensors};
 
 use super::*;
 use crate::{
@@ -100,7 +98,6 @@ fn build_execute_save_restore_and_resume_preserves_shared_state() {
     let expected_rewards = yaml_serde::to_value(
         training
             .sampler
-            .hook()
             .reward_normalizer
             .as_ref()
             .unwrap()
@@ -165,7 +162,6 @@ fn build_execute_save_restore_and_resume_preserves_shared_state() {
         yaml_serde::to_value(
             restored
                 .sampler
-                .hook()
                 .reward_normalizer
                 .as_ref()
                 .unwrap()

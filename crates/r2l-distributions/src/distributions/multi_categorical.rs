@@ -43,7 +43,7 @@ impl<N: Network> MultiCategorical<N> {
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>> Actor for MultiCategorical<N> {
+impl<N: Network<Tensor: DistributionTensor> + Sync> Actor for MultiCategorical<N> {
     type Tensor = N::Tensor;
 
     fn action(&self, observation: Self::Tensor) -> Result<Self::Tensor> {
@@ -82,7 +82,7 @@ impl<N: Network<Tensor: DistributionTensor>> Actor for MultiCategorical<N> {
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>> Policy for MultiCategorical<N> {
+impl<N: Network<Tensor: DistributionTensor> + Sync> Policy for MultiCategorical<N> {
     fn for_inference(&self) -> Self {
         Self {
             logits: self.logits.for_inference(),

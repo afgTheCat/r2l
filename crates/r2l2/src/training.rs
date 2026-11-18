@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
+use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithm};
 use r2l_core::{
     env::{Env, EnvDescription},
     error::Result,
     models::ToSafetensors,
-    on_policy::algorithm::{Agent, OnPolicyAlgorithm},
     tensor::VecTensor,
 };
 
@@ -32,7 +32,7 @@ pub struct Training<A: Agent, E: Env + 'static> {
     pub(crate) hooks: OnPolicyHooks<E>,
 }
 
-/// Core execution type obtained by consuming a training assembly.
+/// Execution type obtained by consuming a training assembly.
 pub type TrainingAlgorithm<A, E> = OnPolicyAlgorithm<A, OnPolicySampler<E>, OnPolicyHooks<E>>;
 
 impl<A: Agent<Actor: ToSafetensors>, E: Env> Training<A, E> {
@@ -64,7 +64,7 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> Training<A, E> {
         &self.hooks.construction.recipe
     }
 
-    /// Consumes the assembly into the generic core loop without rebuilding any component.
+    /// Consumes the assembly into the core execution loop without rebuilding any component.
     pub fn into_algorithm(self) -> TrainingAlgorithm<A, E> {
         OnPolicyAlgorithm::new(self.agent, self.sampler, self.hooks)
     }
@@ -73,7 +73,7 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> Training<A, E> {
     ///
     /// # Arguments
     ///
-    /// * `algorithm` - A core algorithm produced by `into_algorithm`, with its component
+    /// * `algorithm` - An algorithm produced by `into_algorithm`, with its component
     ///   wiring and construction settings intact. Pause between completed iterations.
     pub fn from_algorithm(algorithm: TrainingAlgorithm<A, E>) -> Self {
         let (agent, sampler, hooks) = algorithm.into_parts();

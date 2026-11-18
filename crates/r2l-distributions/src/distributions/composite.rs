@@ -21,7 +21,9 @@ pub struct Composite<N: Network, P: TensorParameter<N::Tensor> = <N as Network>:
     pub(super) action_size: NonZeroUsize,
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Composite<N, P> {
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync>
+    Composite<N, P>
+{
     /// Builds a nonempty ordered collection of policies over the same observations.
     ///
     /// # Arguments
@@ -52,7 +54,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Comp
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Actor
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Actor
     for Composite<N, P>
 {
     type Tensor = N::Tensor;
@@ -76,7 +78,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Acto
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Policy
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Policy
     for Composite<N, P>
 {
     fn for_inference(&self) -> Self {

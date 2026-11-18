@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use r2l_core::on_policy::algorithm::Sampler;
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime};
 use r2l_core::{HookResult, ModeActorWrapper};
 use r2l_core::{
@@ -8,7 +9,6 @@ use r2l_core::{
     env::{Env, EnvBuilderType},
     error::{Error, Result},
     models::{Actor, ToSafetensors},
-    on_policy::algorithm::Sampler,
 };
 use serde::{Deserialize, Serialize};
 use yaml_serde::to_string;
@@ -16,7 +16,7 @@ use yaml_serde::to_string;
 use crate::normalizer::Normalizer;
 use crate::sampler::{RolloutMode, SamplerExecutionMode};
 use crate::{
-    OnPolicySampler, SamplerHook,
+    OnPolicySampler,
     constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},
     csv_artifact::CsvArtifact,
     hooks::progress::SharedTrainingProgress,
@@ -122,13 +122,13 @@ impl<E: Env> EvaluationSampler<E> {
         execution_mode: SamplerExecutionMode,
         obs_normalizer: Option<Normalizer>,
     ) -> Result<Self> {
-        let hook = SamplerHook::new(RolloutMode::EpisodeBound { n_episodes }, None);
-        let sampler = match obs_normalizer {
-            Some(normalizer) => {
-                OnPolicySampler::build_staged(env_builder, hook, execution_mode, normalizer)?
-            }
-            None => OnPolicySampler::build_direct(env_builder, hook, execution_mode)?,
-        };
+        let sampler = OnPolicySampler::new(
+            env_builder.clone(),
+            execution_mode,
+            RolloutMode::EpisodeBound { n_episodes },
+            obs_normalizer,
+            None,
+        )?;
         Ok(Self { sampler })
     }
 

@@ -163,7 +163,6 @@ impl Checkpoint {
                 .transpose()?,
             reward_statistics: algo
                 .sampler
-                .hook()
                 .reward_normalizer
                 .as_ref()
                 .map(RewardNormalizer::statistics),
@@ -221,7 +220,7 @@ impl Checkpoint {
             algo.sampler.restore_obs_normalizer(normalizer)?;
         }
         if let Some(statistics) = state.reward_statistics
-            && let Some(normalizer) = &mut algo.sampler.hook_mut().reward_normalizer
+            && let Some(normalizer) = &mut algo.sampler.reward_normalizer
         {
             normalizer.restore_statistics(statistics);
         }

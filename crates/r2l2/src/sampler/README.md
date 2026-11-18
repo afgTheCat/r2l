@@ -1,15 +1,16 @@
-# r2l2::sampler
+# Sampler
 
-Inline and threaded rollout samplers copied into the isolated `r2l2` prototype.
+The sampler is internal to r2l2; builders configure rollout bounds, execution mode,
+and normalization.
 
-`RolloutSampler` supports two collection strategies: direct workers write
-transitions into their output buffers, while staged workers share observation
-normalization coordinated between steps. Both use the same `SamplerHook`
-interface to control step or episode bounds and transform collected buffers.
+- `mod.rs`: sampler API, pool dispatch, shared stepper and worker lifetime handling.
+- `local_worker_pool.rs`: complete rollouts collected inline or on worker threads.
+- `staged_worker_pool.rs`: per-step collection with batch observation normalization.
 
-Use `RolloutSampler::build_direct` for raw observations or
-`RolloutSampler::build_staged` with a normalizer. Evaluation uses a read-only
-handle to the training normalizer's statistics.
+Policies are retained in command_barrier during collection. Staged rounds select
+active receivers; initialization and reset target all registered receivers.
+Environment and policy errors are returned to the caller. A worker panic makes
+the sampler unusable; discard it rather than attempting recovery.
 
-Generate local API documentation with
-`cargo doc --manifest-path crates/r2l2/Cargo.toml --no-deps`.
+Checkpoint restoration updates the shared normalizer in place, resets environments,
+and normalizes their initial observations without updating restored statistics.

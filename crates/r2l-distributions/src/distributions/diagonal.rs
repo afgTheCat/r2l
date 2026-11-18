@@ -94,7 +94,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Diag
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Actor
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Actor
     for DiagGaussian<N, P>
 {
     type Tensor = N::Tensor;
@@ -121,7 +121,7 @@ impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Acto
     }
 }
 
-impl<N: Network<Tensor: DistributionTensor>, P: TensorParameter<N::Tensor>> Policy
+impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor> + Sync> Policy
     for DiagGaussian<N, P>
 {
     fn for_inference(&self) -> Self {

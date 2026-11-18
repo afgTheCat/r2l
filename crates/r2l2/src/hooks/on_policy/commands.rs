@@ -3,11 +3,11 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
 };
 
+use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler};
 use r2l_core::{
     HookResult,
     error::{Error, ResourceInterrupted},
     models::ToSafetensors,
-    on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler},
 };
 
 enum OnPolicyCommand {
