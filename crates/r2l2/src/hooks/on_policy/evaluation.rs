@@ -6,15 +6,15 @@ use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime};
 use r2l_core::{HookResult, ModeActorWrapper};
 use r2l_core::{
     buffers::{TrajectoryBatch, buffer::TrajectoryView},
-    env::{Env, EnvBuilderType},
+    env::Env,
     error::{Error, Result},
     models::{Actor, ToSafetensors},
 };
 use serde::{Deserialize, Serialize};
 use yaml_serde::to_string;
 
-use crate::normalizer::Normalizer;
-use crate::sampler::{RolloutMode, SamplerExecutionMode};
+use crate::hooks::on_policy::Artifacts2;
+use crate::normalizer::ObsNormalizer;
 use crate::{
     OnPolicySampler,
     constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},
@@ -45,11 +45,11 @@ impl EvaluationResult {
 
 struct BestPolicyArtifacts {
     best_reward: Option<f32>,
-    normalizer: Option<Normalizer>,
+    normalizer: Option<ObsNormalizer>,
 }
 
 impl BestPolicyArtifacts {
-    fn new(normalizer: Option<Normalizer>) -> Self {
+    fn new(normalizer: Option<ObsNormalizer>) -> Self {
         Self {
             best_reward: None,
             normalizer,
@@ -85,7 +85,7 @@ impl Artifacts {
         folder: PathBuf,
         evaluation_results: bool,
         inference_artifacts: bool,
-        normalizer: Option<Normalizer>,
+        normalizer: Option<ObsNormalizer>,
     ) -> Result<Self> {
         std::fs::create_dir_all(&folder)?;
         let evaluation_results = evaluation_results
@@ -111,28 +111,42 @@ impl Artifacts {
     }
 }
 
-pub(crate) struct EvaluationSampler<E: Env + 'static> {
+pub(crate) struct BestPolicyEvaluator<E: Env + 'static> {
     sampler: OnPolicySampler<E>,
+    artifacts: Option<Artifacts>,
 }
 
-impl<E: Env> EvaluationSampler<E> {
-    pub(crate) fn build(
-        env_builder: &EnvBuilderType<E>,
-        n_episodes: NonZeroUsize,
-        execution_mode: SamplerExecutionMode,
-        obs_normalizer: Option<Normalizer>,
-    ) -> Result<Self> {
-        let sampler = OnPolicySampler::new(
-            env_builder.clone(),
-            execution_mode,
-            RolloutMode::EpisodeBound { n_episodes },
-            obs_normalizer,
-            None,
-        )?;
-        Ok(Self { sampler })
+impl<E: Env> BestPolicyEvaluator<E> {
+    pub(crate) fn best_reward(&self) -> Option<f32> {
+        self.artifacts.as_ref()?.best_policy.as_ref()?.best_reward
     }
 
-    fn evaluate<A: Actor<Tensor = E::Tensor> + Clone>(
+    pub(crate) fn restore_best_reward(&mut self, best_reward: Option<f32>) {
+        if let Some(best_policy) = self.artifacts.as_mut().and_then(|a| a.best_policy.as_mut()) {
+            best_policy.best_reward = best_reward;
+        }
+    }
+
+    pub(crate) fn new(
+        sampler: OnPolicySampler<E>,
+        output_dir: Option<PathBuf>,
+        evaluation_results: bool,
+        inference_artifacts: bool,
+    ) -> Result<Self> {
+        let artifacts = output_dir
+            .map(|output_dir| {
+                Artifacts::new(
+                    output_dir,
+                    evaluation_results,
+                    inference_artifacts,
+                    sampler.obs_normalizer(),
+                )
+            })
+            .transpose()?;
+        Ok(Self { sampler, artifacts })
+    }
+
+    fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Clone>(
         &mut self,
         actor: A,
     ) -> Result<EvaluationResult> {
@@ -152,129 +166,20 @@ impl<E: Env> EvaluationSampler<E> {
         Ok(EvaluationResult::new(total_reward, num_episodes))
     }
 
-    fn normalizer(&self) -> Option<Normalizer> {
-        self.sampler.obs_normalizer()
-    }
-}
-
-pub(crate) struct BestPolicyEvaluator<E: Env + 'static> {
-    sampler: EvaluationSampler<E>,
-    artifacts: Option<Artifacts>,
-}
-
-impl<E: Env> BestPolicyEvaluator<E> {
-    pub(crate) fn best_reward(&self) -> Option<f32> {
-        self.artifacts.as_ref()?.best_policy.as_ref()?.best_reward
-    }
-
-    pub(crate) fn restore_best_reward(&mut self, best_reward: Option<f32>) {
-        if let Some(best_policy) = self.artifacts.as_mut().and_then(|a| a.best_policy.as_mut()) {
-            best_policy.best_reward = best_reward;
-        }
-    }
-
-    pub(crate) fn new(
-        sampler: EvaluationSampler<E>,
-        output_dir: Option<PathBuf>,
-        evaluation_results: bool,
-        inference_artifacts: bool,
-    ) -> Result<Self> {
-        let artifacts = output_dir
-            .map(|output_dir| {
-                Artifacts::new(
-                    output_dir,
-                    evaluation_results,
-                    inference_artifacts,
-                    sampler.normalizer(),
-                )
-            })
-            .transpose()?;
-        Ok(Self { sampler, artifacts })
-    }
-
     pub(crate) fn evaluate<AG: Agent<Actor: ToSafetensors>, TS: Sampler<Tensor = E::Tensor>>(
         &mut self,
         rt: &mut OnPolicyRuntime<AG, TS>,
+        artifacts: &mut Artifacts2,
     ) -> Result<EvaluationResult> {
         let actor = rt.actor();
         let adapted_actor = ModeActorWrapper::new(actor.clone());
-        let evaluation_result = self.sampler.evaluate(adapted_actor)?;
-        if let Some(artifacts) = &mut self.artifacts {
-            artifacts.write(&actor, evaluation_result)?;
-        }
-        Ok(evaluation_result)
+        let eval_results = self.collect_rollouts(adapted_actor)?;
+        artifacts.write_evaluation_results(eval_results, actor, self.sampler.obs_normalizer())?;
+        Ok(eval_results)
     }
 }
 
 /// Configures how policies are evaluated during training.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct EvaluationSettings {
-    pub(crate) episodes_per_evaluation: NonZeroUsize,
-    pub(crate) evaluation_execution_mode: SamplerExecutionMode,
-    pub(crate) rollouts_per_evaluation: NonZeroUsize,
-}
-
-impl Default for EvaluationSettings {
-    fn default() -> Self {
-        Self {
-            rollouts_per_evaluation: NonZeroUsize::new(1).unwrap(),
-            episodes_per_evaluation: NonZeroUsize::new(5).unwrap(),
-            evaluation_execution_mode: SamplerExecutionMode::MultiThreaded,
-        }
-    }
-}
-
-impl EvaluationSettings {
-    /// Creates evaluation settings with the default episode count, interval, and execution mode.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the number of episodes collected during each evaluation pass.
-    ///
-    /// # Arguments
-    ///
-    /// * `episodes_per_evaluation` - Number of completed episodes collected per evaluation pass.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `episodes_per_evaluation` is zero.
-    #[must_use]
-    pub fn with_episodes_per_evaluation(mut self, episodes_per_evaluation: usize) -> Self {
-        self.episodes_per_evaluation = NonZeroUsize::new(episodes_per_evaluation)
-            .expect("evaluation episode count must be greater than zero");
-        self
-    }
-
-    /// Sets how evaluation environments are executed.
-    ///
-    /// # Arguments
-    ///
-    /// * `evaluation_execution_mode` - Whether evaluation workers run on the current thread or on
-    ///   dedicated threads.
-    #[must_use]
-    pub fn with_execution_mode(mut self, evaluation_execution_mode: SamplerExecutionMode) -> Self {
-        self.evaluation_execution_mode = evaluation_execution_mode;
-        self
-    }
-
-    /// Sets the number of training rollouts between evaluation passes.
-    ///
-    /// # Arguments
-    ///
-    /// * `rollouts_per_evaluation` - Number of completed training rollouts between evaluations.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `rollouts_per_evaluation` is zero.
-    #[must_use]
-    pub fn with_rollouts_per_evaluation(mut self, rollouts_per_evaluation: usize) -> Self {
-        self.rollouts_per_evaluation = NonZeroUsize::new(rollouts_per_evaluation)
-            .expect("rollouts per evaluation must be greater than zero");
-        self
-    }
-}
 
 pub(crate) enum ScheduledEvaluator<E: Env + 'static> {
     Disabled,
@@ -317,6 +222,7 @@ impl<E: Env> ScheduledEvaluator<E> {
     pub(super) fn evaluate<AG: Agent<Actor: ToSafetensors>, S: Sampler<Tensor = E::Tensor>>(
         &mut self,
         runtime: &mut OnPolicyRuntime<AG, S>,
+        artifacts: &mut Artifacts2,
     ) -> Result<HookResult> {
         let Self::Enabled {
             evaluator,
@@ -331,7 +237,7 @@ impl<E: Env> ScheduledEvaluator<E> {
         if !completed_rollouts.is_multiple_of(rollouts_per_evaluation.get()) {
             return Ok(HookResult::Continue);
         }
-        let evaluation_result = evaluator.evaluate(runtime)?;
+        let evaluation_result = evaluator.evaluate(runtime, artifacts)?;
         progress.borrow_mut().increase_evaluations();
         if avg_reward_threshold.is_some_and(|t| t <= evaluation_result.avg_reward()) {
             Ok(HookResult::Break)
@@ -346,6 +252,7 @@ impl<E: Env> ScheduledEvaluator<E> {
     >(
         &mut self,
         runtime: &mut OnPolicyRuntime<AG, S>,
+        artifacts: &mut Artifacts2,
     ) -> Result<()> {
         let Self::Enabled {
             evaluator,
@@ -356,17 +263,9 @@ impl<E: Env> ScheduledEvaluator<E> {
             return Ok(());
         };
         if progress.borrow().n_evaluations() == 0 {
-            evaluator.evaluate(runtime)?;
+            evaluator.evaluate(runtime, artifacts)?;
             progress.borrow_mut().increase_evaluations();
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn observation_normalizer(&self) -> Option<Normalizer> {
-        match self {
-            Self::Disabled => None,
-            Self::Enabled { evaluator, .. } => evaluator.sampler.normalizer(),
-        }
     }
 }

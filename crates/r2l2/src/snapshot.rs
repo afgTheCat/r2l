@@ -14,14 +14,15 @@ use r2l_core::{
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearnerSnapshot;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::normalizer::NormalizerSnapshot;
+use crate::normalizer::{
+    NormalizerConfig, NormalizerSnapshot, RewardNormalizer, RewardNormalizerConfig,
+};
 use crate::{
     AlgorithmConfig, BackendConfig, PPOBuilder, PPOBurn,
     backend::BurnBackendConfig,
     constants::{ACTOR_FILE, NORMALIZER_FILE},
     hooks::{on_policy::evaluation::ScheduledEvaluator, progress::TrainingCounters},
     recipe::OnPolicyRecipe,
-    utils::RewardNormalizer,
 };
 
 const BUILDER_FILE: &str = "builder.yaml";
@@ -269,13 +270,14 @@ impl Checkpoint {
     }
 
     fn validate_state(recipe: &SnapshotRecipe, state: &TrainingState) -> Result<()> {
-        use crate::{ObsNormalizerConfig, RewardNormalizerConfig};
-        let config = &recipe.recipe.config.sampler_configuration;
         if state.observation_normalizer.is_some()
-            != matches!(config.obs_normalizer, ObsNormalizerConfig::Enabled { .. })
+            != matches!(
+                recipe.recipe.config.obs_normalizer,
+                NormalizerConfig::Enabled { .. }
+            )
             || state.reward_statistics.is_some()
                 != matches!(
-                    config.reward_normalizer,
+                    recipe.recipe.config.reward_normalizer,
                     RewardNormalizerConfig::Enabled { .. }
                 )
         {

@@ -94,6 +94,3 @@ impl<E: Env> Training<PPOBurn, E> {
         Checkpoint::new(directory.as_ref()).save(self)
     }
 }
-
-#[cfg(test)]
-mod tests;

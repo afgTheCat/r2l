@@ -15,7 +15,7 @@ use r2l_distributions::learning_modules::burn_lm::BurnDistributionKind;
 use r2l_distributions::learning_modules::candle_lm::CandleDistributionKind;
 use serde::{Deserialize, Serialize};
 
-use crate::normalizer::{Normalizer, NormalizerSnapshot};
+use crate::normalizer::{NormalizerSnapshot, ObsNormalizer};
 use crate::{
     backend::{Backend, BackendConfig},
     builders::policy::PolicyBuilder,
@@ -148,7 +148,7 @@ impl<T: R2lTensor> Actor for InferenceActor<T> {
 
 /// A loaded policy that applies its saved observation preprocessing before inference.
 pub struct InferencePolicy<T: R2lTensor> {
-    obs_normalizer: Option<Normalizer>,
+    obs_normalizer: Option<ObsNormalizer>,
     actor: InferenceActor<T>,
 }
 

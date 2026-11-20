@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{num::NonZeroUsize, path::PathBuf};
 
 use r2l_core::{
     env::{Env, EnvBuilderType},
@@ -6,19 +6,125 @@ use r2l_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::normalizer::{Normalizer, NormalizerMode};
 use crate::{
-    EvaluationSettings, OnPolicyTrainingHooks, TrainingLimit,
+    OnPolicyTrainingHooks, RolloutMode, SamplerExecutionMode, TrainingLimit,
     hooks::{
         on_policy::{
             commands::OnPolicyCommandHandler,
-            evaluation::{BestPolicyEvaluator, EvaluationSampler, ScheduledEvaluator},
+            evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
             timing::TimingRecorder,
         },
         progress::SharedTrainingProgress,
     },
     inference::{InferenceConfig, InferenceObservationMode},
 };
+use crate::{
+    normalizer::{NormalizerMode, ObsNormalizer},
+    sampler::RolloutSampler,
+};
+
+// This is the next thing
+pub enum TimingRecorderConfig {
+    Disabled,
+    File(PathBuf),
+    StdOut,
+    FileAndStdOut(PathBuf),
+}
+
+// // better eval settings
+// struct OnPolicySettings {
+//     output_dir: Option<PathBuf>, // base dir where everything should be. The questions is,
+//     episodes_per_evaluation: Option<NonZeroUsize>, // if enabled, evaluates
+// }
+//
+// impl OnPolicyHookConfig {
+//     pub(crate) fn build2<E: Env>(
+//         self,
+//         progress: SharedTrainingProgress,
+//         evlaluation_settings: OnPolicySettings,
+//         construction: crate::training::Construction,
+//     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
+//         let command_handler = OnPolicyCommandHandler::new(None);
+//         let hooks = OnPolicyTrainingHooks::new(
+//             progress,
+//             evaluator,
+//             command_handler,
+//             timing_recorder,
+//             construction,
+//         );
+//         todo!()
+//     }
+// }
+
+/// Configures how policies are evaluated during training.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct EvaluationSettings {
+    pub(crate) episodes_per_evaluation: NonZeroUsize,
+    pub(crate) evaluation_execution_mode: SamplerExecutionMode,
+    pub(crate) rollouts_per_evaluation: NonZeroUsize,
+}
+
+impl Default for EvaluationSettings {
+    fn default() -> Self {
+        Self {
+            rollouts_per_evaluation: NonZeroUsize::new(1).unwrap(),
+            episodes_per_evaluation: NonZeroUsize::new(5).unwrap(),
+            evaluation_execution_mode: SamplerExecutionMode::MultiThreaded,
+        }
+    }
+}
+
+impl EvaluationSettings {
+    /// Creates evaluation settings with the default episode count, interval, and execution mode.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the number of episodes collected during each evaluation pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `episodes_per_evaluation` - Number of completed episodes collected per evaluation pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `episodes_per_evaluation` is zero.
+    #[must_use]
+    pub fn with_episodes_per_evaluation(mut self, episodes_per_evaluation: usize) -> Self {
+        self.episodes_per_evaluation = NonZeroUsize::new(episodes_per_evaluation)
+            .expect("evaluation episode count must be greater than zero");
+        self
+    }
+
+    /// Sets how evaluation environments are executed.
+    ///
+    /// # Arguments
+    ///
+    /// * `evaluation_execution_mode` - Whether evaluation workers run on the current thread or on
+    ///   dedicated threads.
+    #[must_use]
+    pub fn with_execution_mode(mut self, evaluation_execution_mode: SamplerExecutionMode) -> Self {
+        self.evaluation_execution_mode = evaluation_execution_mode;
+        self
+    }
+
+    /// Sets the number of training rollouts between evaluation passes.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollouts_per_evaluation` - Number of completed training rollouts between evaluations.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rollouts_per_evaluation` is zero.
+    #[must_use]
+    pub fn with_rollouts_per_evaluation(mut self, rollouts_per_evaluation: usize) -> Self {
+        self.rollouts_per_evaluation = NonZeroUsize::new(rollouts_per_evaluation)
+            .expect("rollouts per evaluation must be greater than zero");
+        self
+    }
+}
 
 /// Selects the artifacts produced during training and where they are written.
 #[derive(Clone, Serialize, Deserialize)]
@@ -128,7 +234,7 @@ impl OnPolicyHookConfig {
     pub(crate) fn build<E: Env>(
         self,
         env_builder: &EnvBuilderType<E>,
-        obs_normalizer: Option<Normalizer>,
+        obs_normalizer: Option<ObsNormalizer>,
         progress: SharedTrainingProgress,
         construction: crate::training::Construction,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
@@ -162,11 +268,14 @@ impl OnPolicyHookConfig {
                 .as_ref()
                 .map_or(&defaults, |config| &config.evaluation_settings);
             let obs_normalizer = obs_normalizer.map(|n| n.with_mode(NormalizerMode::ReadOnly));
-            let sampler = EvaluationSampler::build(
-                env_builder,
-                settings.episodes_per_evaluation,
+            let sampler = RolloutSampler::new(
+                env_builder.clone(),
                 settings.evaluation_execution_mode,
+                RolloutMode::EpisodeBound {
+                    n_episodes: settings.episodes_per_evaluation,
+                },
                 obs_normalizer,
+                None,
             )?;
             let artifacts = self
                 .training_artifacts

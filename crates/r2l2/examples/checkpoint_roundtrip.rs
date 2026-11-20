@@ -2,11 +2,12 @@
 mod support;
 
 use r2l_core::HookResult;
-use r2l2::OnPolicyAlgorithmHooks;
+use r2l2::builders::on_policy_hook::EvaluationSettings;
+use r2l2::normalizer::NormalizerConfig;
 use r2l2::{
-    Checkpoint, EnvBuilderType, Error, ObsNormalizerConfig, PPOBuilder, SamplerExecutionMode,
-    Training, TrainingLimit,
+    Checkpoint, EnvBuilderType, Error, PPOBuilder, SamplerExecutionMode, Training, TrainingLimit,
 };
+use r2l2::{OnPolicyAlgorithmHooks, TrainingArtifactsConfig};
 
 fn main() -> Result<(), Error> {
     let path = std::env::args_os()
@@ -15,6 +16,10 @@ fn main() -> Result<(), Error> {
         .unwrap_or_else(|| {
             std::env::temp_dir().join(format!("r2l2-example-{}", std::process::id()))
         });
+    let training_artifacts = TrainingArtifactsConfig::new(".")
+        .with_evaluation_results(true)
+        .with_training_timings(true)
+        .with_inference_artifacts(true);
     let assembly = PPOBuilder::new(support::environment, 1)?
         .with_burn()
         .with_seed(Some(42))
@@ -25,9 +30,10 @@ fn main() -> Result<(), Error> {
         .with_rollout_steps(2)
         .with_total_epochs(1)
         .with_training_limit(TrainingLimit::rollouts(2))
-        .with_observation_normalizer(ObsNormalizerConfig::Enabled { clip: Some(5.0) })
+        .with_observation_normalizer(NormalizerConfig::Enabled { clip: Some(5.0) })
         .with_avg_reward_threshold(Some(1000.0))
         .with_log_progress(false)
+        .with_training_artifacts(training_artifacts)
         .build()?;
 
     // the question here is, should we hide the env type?

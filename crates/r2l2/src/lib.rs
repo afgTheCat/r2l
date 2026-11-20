@@ -17,13 +17,12 @@ pub mod normalizer;
 mod recipe;
 mod sampler;
 mod snapshot;
-mod utils;
 
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
 pub use builders::{
     A2CBuilder, A2CBurn, A2CCandle, A2CConfig, AdamWConfig, GradientClippingConfig,
-    LearningRateSchedule, ObsNormalizerConfig, OnPolicyBuilder, OnPolicyConfig, OptimizerConfig,
-    PPOBuilder, PPOBurn, PPOCandle, PPOConfig, RewardNormalizerConfig, TrainingArtifactsConfig,
+    LearningRateSchedule, OnPolicyBuilder, OnPolicyConfig, OptimizerConfig, PPOBuilder, PPOBurn,
+    PPOCandle, PPOConfig, TrainingArtifactsConfig,
 };
 pub use hooks::learning::stats::{A2CMinibatchStats, A2CRolloutStats};
 pub use hooks::learning::stats::{PPOMinibatchStats, PPORolloutStats};
@@ -33,7 +32,6 @@ pub use hooks::learning::{
 pub use hooks::on_policy::{
     OnPolicyHooks, OnPolicyTrainingHooks,
     commands::{OnPolicyControlEndpoint, OnPolicyControlHandle},
-    evaluation::EvaluationSettings,
 };
 pub use hooks::progress::{SharedTrainingProgress, TrainingLimit, TrainingProgress};
 /// Built-in rollout sampler used by training assemblies.

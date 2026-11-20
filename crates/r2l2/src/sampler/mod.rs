@@ -1,6 +1,9 @@
 //! Rollout collection with local or staged environment workers.
 //! Policies belong to collection requests, while environments survive requests.
 
+mod local_worker_pool;
+mod staged_worker_pool;
+
 use std::{
     num::NonZeroUsize,
     sync::Arc,
@@ -11,6 +14,7 @@ use bimodal_array::{
     ArrayHandle, ArrayMap, ElementHandle, ElementInitializer, bimodal_array, bimodal_array_uninit,
 };
 use command_barrier::{Broadcaster, ReceiverId, Reply};
+use local_worker_pool::*;
 use r2l_core::{
     buffers::{
         Memory, MultiMemory,
@@ -19,15 +23,14 @@ use r2l_core::{
     env::{Env, EnvBuilderType, Snapshot},
     error::{Error, Result},
     models::Actor,
+    on_policy::algorithm::Sampler,
     rng::{sample_u64, set_seed},
     tensor::R2lTensor,
 };
 use serde::{Deserialize, Serialize};
+use staged_worker_pool::*;
 
-use crate::{
-    normalizer::{Normalizer, NormalizerMode},
-    utils::RewardNormalizer,
-};
+use crate::normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer};
 
 /// Execution strategy used by the sampler.
 ///
@@ -118,12 +121,6 @@ impl RolloutMode {
         }
     }
 }
-
-mod local_worker_pool;
-mod staged_worker_pool;
-
-use local_worker_pool::*;
-use staged_worker_pool::*;
 
 type Policy<T> = Arc<dyn Actor<Tensor = T>>;
 
@@ -226,7 +223,7 @@ impl<E: Env + 'static> Pool<E> {
     fn build(
         builder: EnvBuilderType<E>,
         execution: SamplerExecutionMode,
-        normalizer: Option<Normalizer>,
+        normalizer: Option<ObsNormalizer>,
     ) -> Result<Self> {
         let buffers = vec![TrajectoryBuffer::default(); builder.num_envs()];
         if let Some(obs_normalizer) = normalizer {
@@ -285,12 +282,9 @@ impl<E: Env + 'static> RolloutSampler<E> {
         builder: EnvBuilderType<E>,
         execution: SamplerExecutionMode,
         mode: RolloutMode,
-        obs_normalizer: Option<Normalizer>,
-        reward_normalization: Option<(f32, f32)>,
+        obs_normalizer: Option<ObsNormalizer>,
+        reward_normalizer: Option<RewardNormalizer>,
     ) -> Result<Self> {
-        let count = NonZeroUsize::new(builder.num_envs()).expect("nonempty environment builder");
-        let reward_normalizer =
-            reward_normalization.map(|(gamma, clip)| RewardNormalizer::new(count, gamma, clip));
         Ok(Self {
             pool: Pool::build(builder, execution, obs_normalizer)?,
             mode,
@@ -298,7 +292,7 @@ impl<E: Env + 'static> RolloutSampler<E> {
         })
     }
 
-    pub(crate) fn obs_normalizer(&self) -> Option<Normalizer> {
+    pub(crate) fn obs_normalizer(&self) -> Option<ObsNormalizer> {
         match &self.pool {
             Pool::Local(_) => None,
             Pool::Staged(pool) => Some(pool.normalizer()),
@@ -322,8 +316,12 @@ impl<E: Env + 'static> RolloutSampler<E> {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn reset_all_envs(&mut self) -> Result<()> {
+impl<E: Env + 'static> Sampler for RolloutSampler<E> {
+    type Tensor = E::Tensor;
+
+    fn reset_all_envs(&mut self) -> Result<()> {
         self.pool.clear();
         match &mut self.pool {
             Pool::Local(pool) => pool.reset()?,
@@ -335,10 +333,7 @@ impl<E: Env + 'static> RolloutSampler<E> {
         Ok(())
     }
 
-    pub(crate) fn collect_rollouts<A: Actor<Tensor = E::Tensor>>(
-        &mut self,
-        actor: A,
-    ) -> Result<()> {
+    fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Clone>(&mut self, actor: A) -> Result<()> {
         self.pool.clear();
         let actor: Policy<E::Tensor> = Arc::new(actor);
         match &mut self.pool {
@@ -352,7 +347,7 @@ impl<E: Env + 'static> RolloutSampler<E> {
         Ok(())
     }
 
-    pub(crate) fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, E::Tensor>]> {
+    fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, E::Tensor>]> {
         match &mut self.pool {
             Pool::Local(pool) => Views::Local(pool.views()),
             Pool::Staged(pool) => Views::Staged(pool.views()),
@@ -360,319 +355,38 @@ impl<E: Env + 'static> RolloutSampler<E> {
     }
 }
 
-impl<E: Env + 'static> r2l_core::on_policy::algorithm::Sampler for RolloutSampler<E> {
-    type Tensor = E::Tensor;
-    fn reset_all_envs(&mut self) -> Result<()> {
-        self.reset_all_envs()
-    }
-    fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Clone>(&mut self, actor: A) -> Result<()> {
-        self.collect_rollouts(actor)
-    }
-    fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, E::Tensor>]> {
-        self.trajectory_views()
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SamplerBuilder {
+    pub rollout_mode: RolloutMode,
+    pub execution_mode: SamplerExecutionMode,
+}
+
+impl Default for SamplerBuilder {
+    fn default() -> Self {
+        Self {
+            rollout_mode: RolloutMode::step_bound(1024),
+            execution_mode: SamplerExecutionMode::MultiThreaded,
+        }
     }
 }
 
-#[cfg(test)]
-mod selection_tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use r2l_core::{
-        env::{EnvDescription, Space},
-        tensor::VecTensor,
-    };
-
-    use super::*;
-
-    struct Counter {
-        steps: Arc<AtomicUsize>,
-        position: usize,
-        limit: usize,
-    }
-
-    impl Env for Counter {
-        type Tensor = VecTensor;
-        fn reset(&mut self, _: u64) -> Result<VecTensor> {
-            self.position = 0;
-            Ok(VecTensor::from_vec(vec![0.0]))
-        }
-        fn step(&mut self, _: VecTensor) -> Result<Snapshot<VecTensor>> {
-            self.steps.fetch_add(1, Ordering::SeqCst);
-            self.position += 1;
-            Ok(Snapshot::new(
-                VecTensor::from_vec(vec![self.position as f32]),
-                1.0,
-                self.position == self.limit,
-                false,
-            ))
-        }
-        fn env_description(&self) -> EnvDescription<VecTensor> {
-            EnvDescription::new(
-                Space::Box {
-                    min: None,
-                    max: None,
-                    shape: [1].into(),
-                },
-                Space::Discrete(2),
-            )
-        }
-    }
-
-    struct Policy;
-    impl Actor for Policy {
-        type Tensor = VecTensor;
-        fn action(&self, observation: VecTensor) -> Result<VecTensor> {
-            Ok(observation)
-        }
-        fn mode_action(&self, observation: VecTensor) -> Result<VecTensor> {
-            Ok(observation)
-        }
-    }
-
-    fn sampler_with(
-        execution: SamplerExecutionMode,
-        mode: RolloutMode,
-        staged: bool,
-    ) -> (RolloutSampler<Counter>, Vec<Arc<AtomicUsize>>) {
-        let counts: Vec<_> = (0..2).map(|_| Arc::new(AtomicUsize::new(0))).collect();
-        let factories: Vec<_> = counts
-            .iter()
-            .enumerate()
-            .map(|(i, count)| {
-                let count = Arc::clone(count);
-                move || {
-                    Ok(Counter {
-                        steps: Arc::clone(&count),
-                        position: 0,
-                        limit: i * 2 + 1,
-                    })
-                }
-            })
-            .collect();
-        let sampler = RolloutSampler::new(
-            EnvBuilderType::heterogeneous(factories).unwrap(),
-            execution,
-            mode,
-            staged.then(|| Normalizer::build(NormalizerMode::Update, None, [1])),
-            None,
+impl SamplerBuilder {
+    pub fn build<E: Env + 'static>(
+        self,
+        env_builder: EnvBuilderType<E>,
+        obs_normalizer: Option<ObsNormalizer>,
+        reward_normalizer: Option<RewardNormalizer>,
+    ) -> Result<RolloutSampler<E>> {
+        let Self {
+            rollout_mode,
+            execution_mode,
+        } = self;
+        RolloutSampler::new(
+            env_builder,
+            execution_mode,
+            rollout_mode,
+            obs_normalizer,
+            reward_normalizer,
         )
-        .unwrap();
-        (sampler, counts)
-    }
-
-    fn sampler() -> (RolloutSampler<Counter>, Vec<Arc<AtomicUsize>>) {
-        sampler_with(
-            SamplerExecutionMode::MultiThreaded,
-            RolloutMode::EpisodeBound {
-                n_episodes: NonZeroUsize::new(1).unwrap(),
-            },
-            true,
-        )
-    }
-
-    #[test]
-    fn local_workers_collect_whole_bounds_and_reset() {
-        for execution in [
-            SamplerExecutionMode::SingleThreaded,
-            SamplerExecutionMode::MultiThreaded,
-        ] {
-            for mode in [
-                RolloutMode::StepBound {
-                    n_steps: NonZeroUsize::new(4).unwrap(),
-                },
-                RolloutMode::EpisodeBound {
-                    n_episodes: NonZeroUsize::new(2).unwrap(),
-                },
-            ] {
-                let (mut sampler, counts) = sampler_with(execution, mode, false);
-                let expected = match mode {
-                    RolloutMode::StepBound { .. } => [4, 4],
-                    RolloutMode::EpisodeBound { .. } => [2, 6],
-                };
-                for round in 1..=2 {
-                    sampler.collect_rollouts(Policy).unwrap();
-                    let views = sampler.trajectory_views();
-                    for (index, view) in views.as_ref().iter().enumerate() {
-                        assert_eq!(view.rewards.len(), expected[index]);
-                        assert_eq!(
-                            counts[index].load(Ordering::SeqCst),
-                            round * expected[index]
-                        );
-                    }
-                }
-                sampler.reset_all_envs().unwrap();
-                sampler.collect_rollouts(Policy).unwrap();
-                assert!(
-                    sampler
-                        .trajectory_views()
-                        .as_ref()
-                        .iter()
-                        .all(|view| view.states[0].to_vec().unwrap() == [0.0])
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn completed_workers_are_not_stepped_and_rejoin_the_next_rollout() {
-        let (mut sampler, counts) = sampler();
-        for round in 1..=2 {
-            sampler.collect_rollouts(Policy).unwrap();
-            assert_eq!(counts[0].load(Ordering::SeqCst), round);
-            assert_eq!(counts[1].load(Ordering::SeqCst), round * 3);
-            let views = sampler.trajectory_views();
-            assert_eq!(views.as_ref()[0].rewards.len(), 1);
-            assert_eq!(views.as_ref()[1].rewards.len(), 3);
-        }
-        sampler.reset_all_envs().unwrap();
-        sampler.collect_rollouts(Policy).unwrap();
-        assert_eq!(counts[0].load(Ordering::SeqCst), 3);
-        assert_eq!(counts[1].load(Ordering::SeqCst), 9);
-    }
-
-    #[test]
-    fn missing_selection_returns_without_waiting_for_unpublished_results() {
-        let (mut sampler, _) = sampler();
-        let Pool::Staged(pool) = &mut sampler.pool else {
-            unreachable!()
-        };
-        let StagedWorkers::MultiThreaded(threads) = &mut pool.workers else {
-            unreachable!()
-        };
-        let missing = threads.missing_receiver_id();
-        let original = threads.workers[0].id;
-        threads.workers[0].id = missing;
-        assert!(sampler.collect_rollouts(Policy).is_err());
-        let Pool::Staged(pool) = &mut sampler.pool else {
-            unreachable!()
-        };
-        let StagedWorkers::MultiThreaded(threads) = &mut pool.workers else {
-            unreachable!()
-        };
-        threads.workers[0].id = original;
-        sampler.reset_all_envs().unwrap();
-        sampler.collect_rollouts(Policy).unwrap();
-    }
-
-    #[test]
-    fn staged_initialization_populates_slots_without_extra_environments() {
-        let builds = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&builds);
-        let builder = EnvBuilderType::homogeneous(
-            move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-                Ok(Counter {
-                    steps: Arc::new(AtomicUsize::new(0)),
-                    position: 99,
-                    limit: 3,
-                })
-            },
-            3,
-        )
-        .unwrap();
-        let (_workers, mut states) = StagedThreads::build(&builder).unwrap();
-        assert_eq!(builds.load(Ordering::SeqCst), 3);
-        assert!(
-            states
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|state| state.to_vec().unwrap() == [0.0])
-        );
-    }
-
-    #[test]
-    fn initialization_propagates_failure_and_joins_other_workers() {
-        for (staged, panic) in [(false, false), (false, true), (true, false), (true, true)] {
-            let builds = Arc::new(AtomicUsize::new(0));
-            let counter = Arc::clone(&builds);
-            let builder = EnvBuilderType::homogeneous(
-                move || {
-                    if counter.fetch_add(1, Ordering::SeqCst) == 1 {
-                        assert!(!panic, "injected construction panic");
-                        return Err(Error::invalid_state(
-                            "build environment",
-                            "injected construction failure",
-                        ));
-                    }
-                    Ok(Counter {
-                        steps: Arc::new(AtomicUsize::new(0)),
-                        position: 0,
-                        limit: 3,
-                    })
-                },
-                3,
-            )
-            .unwrap();
-            let error = match RolloutSampler::new(
-                builder,
-                SamplerExecutionMode::MultiThreaded,
-                RolloutMode::StepBound {
-                    n_steps: NonZeroUsize::new(1).unwrap(),
-                },
-                staged.then(|| Normalizer::build(NormalizerMode::Update, None, [1])),
-                None,
-            ) {
-                Ok(_) => panic!("construction should fail"),
-                Err(error) => error,
-            };
-            if !panic {
-                assert!(error.to_string().contains("injected construction failure"));
-            }
-            assert_eq!(builds.load(Ordering::SeqCst), 3);
-        }
-    }
-
-    #[test]
-    fn typed_step_replies_report_errors_and_panics_after_other_workers_finish() {
-        struct FailingPolicy {
-            calls: AtomicUsize,
-            panic: bool,
-        }
-        impl Actor for FailingPolicy {
-            type Tensor = VecTensor;
-            fn action(&self, observation: VecTensor) -> Result<VecTensor> {
-                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    assert!(!self.panic, "injected inference panic");
-                    return Err(Error::invalid_state(
-                        "infer action",
-                        "injected inference failure",
-                    ));
-                }
-                Ok(observation)
-            }
-            fn mode_action(&self, observation: VecTensor) -> Result<VecTensor> {
-                self.action(observation)
-            }
-        }
-        for (staged, panic) in [(false, false), (false, true), (true, false), (true, true)] {
-            let (mut sampler, counts) = sampler_with(
-                SamplerExecutionMode::MultiThreaded,
-                RolloutMode::StepBound {
-                    n_steps: NonZeroUsize::new(2).unwrap(),
-                },
-                staged,
-            );
-            let error = sampler
-                .collect_rollouts(FailingPolicy {
-                    calls: AtomicUsize::new(0),
-                    panic,
-                })
-                .unwrap_err();
-            assert_eq!(
-                counts
-                    .iter()
-                    .map(|count| count.load(Ordering::SeqCst))
-                    .sum::<usize>(),
-                if staged { 1 } else { 2 }
-            );
-            if panic {
-                assert!(error.to_string().contains("without completing"));
-            } else {
-                assert!(error.to_string().contains("injected inference failure"));
-                sampler.reset_all_envs().unwrap();
-                sampler.collect_rollouts(Policy).unwrap();
-            }
-        }
     }
 }

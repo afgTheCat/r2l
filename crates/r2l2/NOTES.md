@@ -19,3 +19,12 @@ sender.send();
 sender.set_command(Command::ClearBuffers);
 sender.send();
 ```
+
+# Artifacts handling
+
+```rust
+// training artifacts does not actually mean that anything will be written, but a path should be added
+let training_artifacts = TrainingAritfacts::new(path)
+  .record_timings()
+  .run_evaluations(); // records the timings
+```

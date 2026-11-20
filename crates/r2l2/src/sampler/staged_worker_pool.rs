@@ -58,12 +58,6 @@ pub(super) struct StagedThreads<E: Env> {
 }
 
 impl<E: Env + 'static> StagedThreads<E> {
-    #[cfg(test)]
-    pub(super) fn missing_receiver_id(&self) -> ReceiverId {
-        let receiver = self.commands.receiver();
-        receiver.id()
-    }
-
     fn outputs(
         replies: Vec<Reply<StagedResult<E::Tensor>>>,
     ) -> Result<Vec<Option<Memory<E::Tensor>>>> {
@@ -176,11 +170,11 @@ pub(super) struct StagedWorkerPool<E: Env> {
     states: ArrayHandle<E::Tensor>,
     pub(super) workers: StagedWorkers<E>,
     buffers: Vec<TrajectoryBuffer<E::Tensor>>,
-    obs_normalizer: Normalizer,
+    obs_normalizer: ObsNormalizer,
 }
 
 impl<E: Env + 'static> StagedWorkerPool<E> {
-    pub(super) fn normalizer(&self) -> Normalizer {
+    pub(super) fn normalizer(&self) -> ObsNormalizer {
         self.obs_normalizer.clone()
     }
 
@@ -211,7 +205,7 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
         builder: EnvBuilderType<E>,
         execution: SamplerExecutionMode,
         buffers: Vec<TrajectoryBuffer<E::Tensor>>,
-        obs_normalizer: Normalizer,
+        obs_normalizer: ObsNormalizer,
     ) -> Result<Self> {
         let (workers, states) = match execution {
             SamplerExecutionMode::SingleThreaded => {

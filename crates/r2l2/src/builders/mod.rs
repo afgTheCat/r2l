@@ -8,7 +8,7 @@ pub mod on_policy_hook;
 /// Adam optimizer settings, learning-rate schedules, and clipping.
 pub mod optimizer;
 pub(crate) mod policy;
-pub(crate) mod sampler;
+// pub(crate) mod sampler;
 
 use std::num::NonZeroUsize;
 
@@ -28,11 +28,12 @@ use r2l_distributions::learning_modules::burn_lm::PolicyValueLearner as BurnPoli
 use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
 #[cfg(feature = "gym")]
 use r2l_gym::{GymEnv, GymEnvBuilder};
-pub use sampler::{ObsNormalizerConfig, RewardNormalizerConfig, SamplerConfiguration};
+// pub use sampler::{ObsNormalizerConfig, RewardNormalizerConfig, SamplerConfiguration};
 use serde::{Deserialize, Serialize};
 
 pub use crate::backend::{BurnBackendConfig, CandleDevice};
-use crate::sampler::{RolloutMode, SamplerExecutionMode};
+use crate::normalizer::{NormalizerConfig, RewardNormalizerConfig};
+use crate::sampler::{RolloutMode, SamplerBuilder, SamplerExecutionMode};
 use crate::{
     TrainingLimit,
     builders::{
@@ -69,7 +70,9 @@ pub struct OnPolicyConfig {
     /// Advantage normalization and loss coefficients.
     pub learning_hook: LearningHookConfig,
     /// Rollout collection and normalization settings.
-    pub sampler_configuration: SamplerConfiguration,
+    pub sampler_configuration: SamplerBuilder,
+    pub obs_normalizer: NormalizerConfig,
+    pub reward_normalizer: RewardNormalizerConfig, // TODO: reward normalizer?
 }
 
 /// Configures and builds a complete PPO or A2C training algorithm.
@@ -538,7 +541,7 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// * `config` - Whether to normalize rewards, with the discount factor and clipping limit
     ///   used when enabled.
     pub fn with_reward_normalizer(mut self, config: RewardNormalizerConfig) -> Self {
-        self.config.sampler_configuration.reward_normalizer = config;
+        self.config.reward_normalizer = config;
         self
     }
 
@@ -550,8 +553,8 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// # Arguments
     ///
     /// * `config` - Whether to normalize observations and the optional absolute clipping limit.
-    pub fn with_observation_normalizer(mut self, config: ObsNormalizerConfig) -> Self {
-        self.config.sampler_configuration.obs_normalizer = config;
+    pub fn with_observation_normalizer(mut self, config: NormalizerConfig) -> Self {
+        self.config.obs_normalizer = config;
         self
     }
 
@@ -610,11 +613,15 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
         let learner = backend.build_learner(&config.learner_builder, &description, config.seed)?;
         let agent = algo.build_agent(learner, &config, progress.clone());
         let obs_normalizer = config
-            .sampler_configuration
-            .build_obs_normalizer(description.observation_space.observation_shape());
-        let sampler = config
-            .sampler_configuration
-            .build_sampler(&env_builder, obs_normalizer.clone())?;
+            .obs_normalizer
+            .build(description.observation_space.observation_shape());
+        let count = NonZeroUsize::new(env_builder.num_envs()).unwrap();
+        let reward_normalizer = config.reward_normalizer.build(count);
+        let sampler = config.sampler_configuration.build(
+            env_builder.clone(),
+            obs_normalizer.clone(),
+            reward_normalizer,
+        )?;
         let hooks =
             config
                 .hook_config
