@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 
+use r2l_core::buffers::TrajectoryBatch;
 use r2l_core::models::Actor;
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRuntime};
 pub(crate) mod commands;
@@ -91,24 +92,6 @@ impl Artifacts2 {
         training_records.write(&timing_record)
     }
 
-    fn write_evaluation_results2<A: Actor + ToSafetensors>(
-        &mut self,
-        eval_results: &Option<EvaluationResult>,
-        actor: A,
-        normalizer: Option<ObsNormalizer>,
-    ) -> Result<(), Error> {
-        let Some(eval_results) = eval_results else {
-            return Ok(());
-        };
-        if let Some(policy_writer) = self.policy_writer.as_mut() {
-            policy_writer.write(&eval_results, actor, normalizer)?;
-        }
-        if let Some(evaluation_results_writer) = self.evaluation_results_writer.as_mut() {
-            evaluation_results_writer.write(&eval_results)?;
-        }
-        Ok(())
-    }
-
     fn write_timing_records(&mut self, recorder: &mut TimingRecorder) -> Result<(), Error> {
         let TimingRecorder::Enabled(recorder) = recorder else {
             return Ok(());
@@ -196,13 +179,21 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
     ) -> Result<HookResult, Error> {
         self.timing_recorder.finish_current_phase_recording();
         self.timing_recorder.record_new_phase(Phase::Evaluation);
-        let eval_res = self.evaluator.evaluate2(runtime, &mut self.artifacts)?;
+        let eval_res = if let Some(evaluator) = self.evaluator.due() {
+            let actor = runtime.actor();
+            let result = evaluator.evaluate(actor.clone())?;
+            self.progress.borrow_mut().increase_evaluations();
+            self.artifacts.write_evaluation_results(
+                result,
+                actor,
+                runtime.sampler.obs_normalizer(),
+            )?;
+            Some(result)
+        } else {
+            None
+        };
         let timing_records = self.timing_recorder.get_timing_records();
         self.artifacts.write_timing_records2(timing_records)?;
-        let actor = runtime.actor();
-        let normalizer = runtime.sampler.obs_normalizer();
-        self.artifacts
-            .write_evaluation_results2(&eval_res, actor, normalizer)?;
         let progress_result = self.progress.borrow().progress_result();
         let command_result = self.command_handler.process_pending(runtime)?;
         let hook_eval_result = if let Some(evaluation_result) = eval_res
@@ -230,7 +221,15 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> OnPolicyAlgorithmHooks<A, RolloutSa
         runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> HookResult {
         self.timing_recorder.finish_current_phase_recording();
-        self.progress.borrow_mut().update_rollout_progress(runtime);
+        let steps_taken = runtime
+            .trajectory_containers()
+            .as_ref()
+            .iter()
+            .map(TrajectoryBatch::len)
+            .sum();
+        self.progress
+            .borrow_mut()
+            .update_rollout_progress(steps_taken);
         let command_result = try_or_break!(self, self.command_handler.process_pending(runtime));
         self.timing_recorder.record_new_phase(Phase::Training);
         command_result
@@ -253,7 +252,19 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> OnPolicyAlgorithmHooks<A, RolloutSa
         &mut self,
         runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> Result<(), Error> {
-        let evaluator_result = self.evaluator.finish_training(runtime, &mut self.artifacts);
+        let evaluator_result = self
+            .evaluator
+            .final_evaluation()
+            .map_or(Ok(()), |evaluator| {
+                let actor = runtime.actor();
+                let result = evaluator.evaluate(actor.clone())?;
+                self.progress.borrow_mut().increase_evaluations();
+                self.artifacts.write_evaluation_results(
+                    result,
+                    actor,
+                    runtime.sampler.obs_normalizer(),
+                )
+            });
         let notification_result = self.command_handler.notify_stopped();
         match self.error.take() {
             Some(error) => Err(error),

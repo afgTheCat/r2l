@@ -3,12 +3,15 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
 };
 
-use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler};
+use r2l_core::env::Env;
+use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime};
 use r2l_core::{
     HookResult,
     error::{Error, ResourceInterrupted},
     models::ToSafetensors,
 };
+
+use crate::OnPolicySampler;
 
 enum OnPolicyCommand {
     StopTraining,
@@ -135,9 +138,9 @@ impl OnPolicyCommandHandler {
         })
     }
 
-    pub(super) fn process_pending<A: Agent<Actor: ToSafetensors>, S: Sampler>(
+    pub(super) fn process_pending<A: Agent<Actor: ToSafetensors>, E: Env + 'static>(
         &self,
-        runtime: &mut OnPolicyRuntime<A, S>,
+        runtime: &OnPolicyRuntime<A, OnPolicySampler<E>>,
     ) -> Result<HookResult, Error> {
         let Some(endpoint) = &self.endpoint else {
             return Ok(HookResult::Continue);

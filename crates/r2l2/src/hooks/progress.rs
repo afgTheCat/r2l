@@ -1,7 +1,6 @@
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 
-use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler};
-use r2l_core::{HookResult, buffers::TrajectoryBatch};
+use r2l_core::HookResult;
 use serde::{Deserialize, Serialize};
 
 use crate::sampler::RolloutMode;
@@ -137,13 +136,8 @@ impl TrainingProgress {
     ///
     /// # Arguments
     ///
-    /// * `runtime` - Supplies the trajectories collected across all environments.
-    pub(crate) fn update_rollout_progress<A: Agent, S: Sampler>(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<A, S>,
-    ) {
-        let rollouts = runtime.trajectory_containers();
-        let steps_taken: usize = rollouts.as_ref().iter().map(TrajectoryBatch::len).sum();
+    /// * `steps_taken` - Total steps across all trajectories in this rollout.
+    pub(crate) fn update_rollout_progress(&mut self, steps_taken: usize) {
         self.counters.steps_taken += steps_taken;
         self.counters.completed_rollouts += 1;
     }

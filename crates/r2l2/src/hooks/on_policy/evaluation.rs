@@ -1,9 +1,8 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use r2l_core::ModeActorWrapper;
 use r2l_core::on_policy::algorithm::Sampler;
-use r2l_core::on_policy::algorithm::{Agent, OnPolicyRuntime};
-use r2l_core::{HookResult, ModeActorWrapper};
 use r2l_core::{
     buffers::{TrajectoryBatch, buffer::TrajectoryView},
     env::Env,
@@ -13,7 +12,6 @@ use r2l_core::{
 use serde::{Deserialize, Serialize};
 use yaml_serde::to_string;
 
-use crate::hooks::on_policy::Artifacts2;
 use crate::normalizer::ObsNormalizer;
 use crate::{
     OnPolicySampler,
@@ -166,16 +164,8 @@ impl<E: Env> BestPolicyEvaluator<E> {
         Ok(EvaluationResult::new(total_reward, num_episodes))
     }
 
-    pub(crate) fn evaluate<AG: Agent<Actor: ToSafetensors>, TS: Sampler<Tensor = E::Tensor>>(
-        &mut self,
-        rt: &mut OnPolicyRuntime<AG, TS>,
-        artifacts: &mut Artifacts2,
-    ) -> Result<EvaluationResult> {
-        let actor = rt.actor();
-        let adapted_actor = ModeActorWrapper::new(actor.clone());
-        let eval_results = self.collect_rollouts(adapted_actor)?;
-        artifacts.write_evaluation_results(eval_results, actor, self.sampler.obs_normalizer())?;
-        Ok(eval_results)
+    pub(super) fn evaluate<A: Actor + Clone>(&mut self, actor: A) -> Result<EvaluationResult> {
+        self.collect_rollouts(ModeActorWrapper::new(actor))
     }
 }
 
@@ -219,76 +209,32 @@ impl<E: Env> ScheduledEvaluator<E> {
         }
     }
 
-    pub(super) fn evaluate<AG: Agent<Actor: ToSafetensors>, S: Sampler<Tensor = E::Tensor>>(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<AG, S>,
-        artifacts: &mut Artifacts2,
-    ) -> Result<HookResult> {
+    pub(super) fn due(&mut self) -> Option<&mut BestPolicyEvaluator<E>> {
         let Self::Enabled {
             evaluator,
             rollouts_per_evaluation,
             progress,
-            avg_reward_threshold,
+            ..
         } = self
         else {
-            return Ok(HookResult::Continue);
+            return None;
         };
-        let completed_rollouts = progress.borrow().completed_rollouts();
-        if !completed_rollouts.is_multiple_of(rollouts_per_evaluation.get()) {
-            return Ok(HookResult::Continue);
-        }
-        let evaluation_result = evaluator.evaluate(runtime, artifacts)?;
-        progress.borrow_mut().increase_evaluations();
-        if avg_reward_threshold.is_some_and(|t| t <= evaluation_result.avg_reward()) {
-            Ok(HookResult::Break)
-        } else {
-            Ok(HookResult::Continue)
-        }
+        progress
+            .borrow()
+            .completed_rollouts()
+            .is_multiple_of(rollouts_per_evaluation.get())
+            .then_some(evaluator)
     }
 
-    pub(super) fn evaluate2<AG: Agent<Actor: ToSafetensors>, S: Sampler<Tensor = E::Tensor>>(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<AG, S>,
-        artifacts: &mut Artifacts2,
-    ) -> Result<Option<EvaluationResult>> {
-        let Self::Enabled {
-            evaluator,
-            rollouts_per_evaluation,
-            progress,
-            avg_reward_threshold,
-        } = self
-        else {
-            return Ok(None);
-        };
-        let completed_rollouts = progress.borrow().completed_rollouts();
-        if !completed_rollouts.is_multiple_of(rollouts_per_evaluation.get()) {
-            return Ok(None);
-        }
-        let evaluation_result = evaluator.evaluate(runtime, artifacts)?;
-        progress.borrow_mut().increase_evaluations();
-        Ok(Some(evaluation_result))
-    }
-
-    pub(super) fn finish_training<
-        AG: Agent<Actor: ToSafetensors>,
-        S: Sampler<Tensor = E::Tensor>,
-    >(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<AG, S>,
-        artifacts: &mut Artifacts2,
-    ) -> Result<()> {
+    pub(super) fn final_evaluation(&mut self) -> Option<&mut BestPolicyEvaluator<E>> {
         let Self::Enabled {
             evaluator,
             progress,
             ..
         } = self
         else {
-            return Ok(());
+            return None;
         };
-        if progress.borrow().n_evaluations() == 0 {
-            evaluator.evaluate(runtime, artifacts)?;
-            progress.borrow_mut().increase_evaluations();
-        }
-        Ok(())
+        (progress.borrow().n_evaluations() == 0).then_some(evaluator)
     }
 }
