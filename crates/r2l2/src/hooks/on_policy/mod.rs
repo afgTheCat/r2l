@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::Write;
 
 use r2l_core::models::Actor;
-use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRuntime, Sampler};
+use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRuntime};
 pub(crate) mod commands;
 pub(crate) mod evaluation;
 pub(crate) mod timing;
@@ -20,6 +20,7 @@ use crate::csv_artifact::CsvArtifact;
 use crate::hooks::on_policy::evaluation::EvaluationResult;
 use crate::hooks::on_policy::timing::TimingRecord;
 use crate::normalizer::ObsNormalizer;
+use crate::sampler::RolloutSampler;
 use crate::training::Construction;
 
 macro_rules! try_or_break {
@@ -64,8 +65,6 @@ pub struct Artifacts2 {
     progress: SharedTrainingProgress,
 }
 
-impl Artifacts2 {}
-
 impl Artifacts2 {
     fn write_evaluation_results<A: Actor + ToSafetensors>(
         &mut self,
@@ -73,6 +72,34 @@ impl Artifacts2 {
         actor: A,
         normalizer: Option<ObsNormalizer>,
     ) -> Result<(), Error> {
+        if let Some(policy_writer) = self.policy_writer.as_mut() {
+            policy_writer.write(&eval_results, actor, normalizer)?;
+        }
+        if let Some(evaluation_results_writer) = self.evaluation_results_writer.as_mut() {
+            evaluation_results_writer.write(&eval_results)?;
+        }
+        Ok(())
+    }
+
+    fn write_timing_records2(&mut self, timing_record: Option<TimingRecord>) -> Result<(), Error> {
+        let Some(training_records) = self.timing_records_writer.as_mut() else {
+            return Ok(());
+        };
+        let Some(timing_record) = timing_record else {
+            return Ok(());
+        };
+        training_records.write(&timing_record)
+    }
+
+    fn write_evaluation_results2<A: Actor + ToSafetensors>(
+        &mut self,
+        eval_results: &Option<EvaluationResult>,
+        actor: A,
+        normalizer: Option<ObsNormalizer>,
+    ) -> Result<(), Error> {
+        let Some(eval_results) = eval_results else {
+            return Ok(());
+        };
         if let Some(policy_writer) = self.policy_writer.as_mut() {
             policy_writer.write(&eval_results, actor, normalizer)?;
         }
@@ -112,6 +139,7 @@ pub struct OnPolicyTrainingHooks<E: Env + 'static> {
     pub(crate) evaluator: ScheduledEvaluator<E>,
     pub(crate) command_handler: OnPolicyCommandHandler,
     pub(crate) error: Option<Error>,
+    pub(crate) reward_threshold: Option<f32>,
     pub(crate) construction: Construction,
 }
 
@@ -142,6 +170,7 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
             evaluator,
             command_handler,
             timing_recorder,
+            reward_threshold: None,
             error: None,
             construction,
         }
@@ -161,21 +190,45 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         HookResult::Break
     }
 
-    fn record_timing_artifacts(&mut self) -> Result<(), Error> {
+    fn post_training_hook_inner<A: Agent<Actor: ToSafetensors>>(
+        &mut self,
+        runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
+    ) -> Result<HookResult, Error> {
+        self.timing_recorder.finish_current_phase_recording();
+        self.timing_recorder.record_new_phase(Phase::Evaluation);
+        let eval_res = self.evaluator.evaluate2(runtime, &mut self.artifacts)?;
+        let timing_records = self.timing_recorder.get_timing_records();
+        self.artifacts.write_timing_records2(timing_records)?;
+        let actor = runtime.actor();
+        let normalizer = runtime.sampler.obs_normalizer();
         self.artifacts
-            .write_timing_records(&mut self.timing_recorder)
+            .write_evaluation_results2(&eval_res, actor, normalizer)?;
+        let progress_result = self.progress.borrow().progress_result();
+        let command_result = self.command_handler.process_pending(runtime)?;
+        let hook_eval_result = if let Some(evaluation_result) = eval_res
+            && let Some(threshold) = self.reward_threshold
+            && evaluation_result.avg_reward() > threshold
+        {
+            HookResult::Break
+        } else {
+            HookResult::Continue
+        };
+        Ok(hook_eval_result.and(progress_result).and(command_result))
     }
 }
 
-impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
-    OnPolicyAlgorithmHooks<A, S> for OnPolicyTrainingHooks<E>
+impl<A: Agent<Actor: ToSafetensors>, E: Env> OnPolicyAlgorithmHooks<A, RolloutSampler<E>>
+    for OnPolicyTrainingHooks<E>
 {
-    fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
+    fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>) -> HookResult {
         self.timing_recorder.init();
         self.progress.borrow().progress_result()
     }
 
-    fn post_rollout_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
+    fn post_rollout_hook(
+        &mut self,
+        runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
+    ) -> HookResult {
         self.timing_recorder.finish_current_phase_recording();
         self.progress.borrow_mut().update_rollout_progress(runtime);
         let command_result = try_or_break!(self, self.command_handler.process_pending(runtime));
@@ -183,22 +236,23 @@ impl<A: Agent<Actor: ToSafetensors>, S: Sampler, E: Env<Tensor = S::Tensor>>
         command_result
     }
 
-    fn post_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
-        self.timing_recorder.finish_current_phase_recording();
-        self.timing_recorder.record_new_phase(Phase::Evaluation);
-        let evaluation_result = try_or_break!(self, {
-            let eval_res = self.evaluator.evaluate(runtime, &mut self.artifacts);
-            self.timing_recorder.finish_current_phase_recording();
-            let timing_result = self.record_timing_artifacts();
-            timing_result.and(eval_res)
-        });
-        let progress_result = self.progress.borrow().progress_result();
-        let command_result = try_or_break!(self, self.command_handler.process_pending(runtime));
-        self.timing_recorder.record_new_phase(Phase::Rollout);
-        evaluation_result.and(progress_result).and(command_result)
+    fn post_training_hook(
+        &mut self,
+        runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
+    ) -> HookResult {
+        match self.post_training_hook_inner(runtime) {
+            Ok(hook_result) => hook_result,
+            Err(err) => {
+                self.error = Some(err);
+                HookResult::Break
+            }
+        }
     }
 
-    fn finish_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> Result<(), Error> {
+    fn finish_training_hook(
+        &mut self,
+        runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
+    ) -> Result<(), Error> {
         let evaluator_result = self.evaluator.finish_training(runtime, &mut self.artifacts);
         let notification_result = self.command_handler.notify_stopped();
         match self.error.take() {

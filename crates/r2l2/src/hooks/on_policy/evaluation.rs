@@ -246,6 +246,29 @@ impl<E: Env> ScheduledEvaluator<E> {
         }
     }
 
+    pub(super) fn evaluate2<AG: Agent<Actor: ToSafetensors>, S: Sampler<Tensor = E::Tensor>>(
+        &mut self,
+        runtime: &mut OnPolicyRuntime<AG, S>,
+        artifacts: &mut Artifacts2,
+    ) -> Result<Option<EvaluationResult>> {
+        let Self::Enabled {
+            evaluator,
+            rollouts_per_evaluation,
+            progress,
+            avg_reward_threshold,
+        } = self
+        else {
+            return Ok(None);
+        };
+        let completed_rollouts = progress.borrow().completed_rollouts();
+        if !completed_rollouts.is_multiple_of(rollouts_per_evaluation.get()) {
+            return Ok(None);
+        }
+        let evaluation_result = evaluator.evaluate(runtime, artifacts)?;
+        progress.borrow_mut().increase_evaluations();
+        Ok(Some(evaluation_result))
+    }
+
     pub(super) fn finish_training<
         AG: Agent<Actor: ToSafetensors>,
         S: Sampler<Tensor = E::Tensor>,

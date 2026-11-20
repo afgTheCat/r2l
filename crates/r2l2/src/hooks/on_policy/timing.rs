@@ -112,6 +112,18 @@ impl EnabledTimingRecorder {
         }
         Ok(())
     }
+
+    fn get_timing_records(&mut self) -> TimingRecord {
+        let completed_rollouts = self.progress.borrow().completed_rollouts();
+        let timings = std::mem::take(&mut self.timings);
+        TimingRecord {
+            rollout: completed_rollouts,
+            collect_ms: timings.collection.as_secs_f64() * 1000.0,
+            learn_ms: timings.training.as_secs_f64() * 1000.0,
+            evaluate_ms: timings.evaluation.as_secs_f64() * 1000.0,
+            total_ms: self.training_started.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
 }
 
 pub(crate) enum TimingRecorder {
@@ -205,6 +217,13 @@ impl TimingRecorder {
         match self {
             Self::Disabled => Ok(()),
             Self::Enabled(enabled) => enabled.flush(),
+        }
+    }
+
+    pub(super) fn get_timing_records(&mut self) -> Option<TimingRecord> {
+        match self {
+            Self::Disabled => None,
+            Self::Enabled(enabled) => Some(enabled.get_timing_records()),
         }
     }
 }
