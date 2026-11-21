@@ -1,16 +1,13 @@
 //! Assembly of the built-in agent, sampler, and lifecycle hooks.
 
-use std::path::Path;
-
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithm};
 use r2l_core::{
     env::{Env, EnvDescription},
-    error::Result,
     models::ToSafetensors,
     tensor::VecTensor,
 };
 
-use crate::{Checkpoint, OnPolicyHooks, OnPolicyRecipe, OnPolicySampler, PPOBurn};
+use crate::{OnPolicyHooks, OnPolicyRecipe, OnPolicySampler, PPOBurn};
 
 /// Construction information retained through execution without runtime introspection.
 /// Initialization seeds are removed when the builder creates this value.
@@ -59,11 +56,6 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> Training<A, E> {
         &self.hooks
     }
 
-    /// Borrows the retained construction recipe, with the initialization seed removed.
-    pub fn recipe(&self) -> &OnPolicyRecipe {
-        &self.hooks.construction.recipe
-    }
-
     /// Consumes the assembly into the core execution loop without rebuilding any component.
     pub fn into_algorithm(self) -> TrainingAlgorithm<A, E> {
         OnPolicyAlgorithm::new(self.agent, self.sampler, self.hooks)
@@ -78,19 +70,5 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> Training<A, E> {
     pub fn from_algorithm(algorithm: TrainingAlgorithm<A, E>) -> Self {
         let (agent, sampler, hooks) = algorithm.into_parts();
         Self::new(agent, sampler, hooks)
-    }
-}
-
-impl<E: Env> Training<PPOBurn, E> {
-    /// Saves a resumable Burn PPO checkpoint from the connected assembly.
-    ///
-    /// # Arguments
-    ///
-    /// * `directory` - New checkpoint directory; its parent must already exist.
-    ///
-    /// # Errors
-    /// Returns an error if the destination exists, state is incompatible, or writing fails.
-    pub fn save_checkpoint(&self, directory: impl AsRef<Path>) -> Result<()> {
-        Checkpoint::new(directory.as_ref()).save(self)
     }
 }

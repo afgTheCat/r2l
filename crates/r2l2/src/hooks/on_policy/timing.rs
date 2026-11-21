@@ -7,10 +7,8 @@ use r2l_core::error::Error;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
-    builders::on_policy_hook::TimingRecorderConfig,
-    constants::TRAINING_TIMINGS_FILE,
-    csv_artifact::CsvArtifact,
-    hooks::progress::{self, SharedTrainingProgress},
+    constants::TRAINING_TIMINGS_FILE, csv_artifact::CsvArtifact,
+    hooks::progress::SharedTrainingProgress,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -69,7 +67,6 @@ impl TimingRecord {
 
 pub(crate) struct EnabledTimingRecorder {
     file: Option<CsvArtifact<TimingRecord>>,
-    print_to_stdout: bool,
     progress: SharedTrainingProgress,
     pub timings: TrainingLoopTimings,
     phase_recorder: Option<RecordedPhase>,
@@ -91,26 +88,6 @@ impl EnabledTimingRecorder {
 
     fn record_new_phase(&mut self, phase: Phase) {
         self.phase_recorder = Some(RecordedPhase::new(phase));
-    }
-
-    fn flush(&mut self) -> Result<(), Error> {
-        let completed_rollouts = self.progress.borrow().completed_rollouts();
-        let timings = std::mem::take(&mut self.timings);
-        let timing_record = TimingRecord {
-            rollout: completed_rollouts,
-            collect_ms: timings.collection.as_secs_f64() * 1000.0,
-            learn_ms: timings.training.as_secs_f64() * 1000.0,
-            evaluate_ms: timings.evaluation.as_secs_f64() * 1000.0,
-            total_ms: self.training_started.elapsed().as_secs_f64() * 1000.0,
-        };
-        if let Some(file) = self.file.as_mut() {
-            file.write(&timing_record);
-        }
-        if self.print_to_stdout {
-            // TODO: nice printing!
-            println!("{timing_record:?}")
-        }
-        Ok(())
     }
 
     fn get_timing_records(&mut self) -> TimingRecord {
@@ -150,44 +127,11 @@ impl TimingRecorder {
         let file = CsvArtifact::open(&output_dir.join(TRAINING_TIMINGS_FILE))?;
         Ok(Self::Enabled(Box::new(EnabledTimingRecorder {
             file: Some(file),
-            print_to_stdout: true,
             progress,
             timings: TrainingLoopTimings::default(),
             phase_recorder: None,
             training_started: Instant::now(),
         })))
-    }
-
-    fn construct(
-        output_dir: Option<&Path>,
-        print_to_stdout: bool,
-        progress: SharedTrainingProgress,
-    ) -> Result<Self, Error> {
-        let file = if let Some(output_dir) = output_dir {
-            std::fs::create_dir_all(output_dir)?;
-            Some(CsvArtifact::open(&output_dir.join(TRAINING_TIMINGS_FILE))?)
-        } else {
-            None
-        };
-        Ok(Self::Enabled(Box::new(EnabledTimingRecorder {
-            file,
-            print_to_stdout,
-            progress,
-            timings: TrainingLoopTimings::default(),
-            phase_recorder: None,
-            training_started: Instant::now(),
-        })))
-    }
-
-    fn new(config: TimingRecorderConfig, progress: SharedTrainingProgress) -> Result<Self, Error> {
-        match config {
-            TimingRecorderConfig::Disabled => Ok(Self::disabled()),
-            TimingRecorderConfig::StdOut => Self::construct(None, true, progress),
-            TimingRecorderConfig::File(file) => Self::construct(Some(&file), false, progress),
-            TimingRecorderConfig::FileAndStdOut(file) => {
-                Self::construct(Some(&file), true, progress)
-            }
-        }
     }
 
     pub(super) fn init(&mut self) {
@@ -210,13 +154,6 @@ impl TimingRecorder {
         match self {
             Self::Disabled => {}
             Self::Enabled(enabled) => enabled.finish_current_phase_recording(),
-        }
-    }
-
-    pub(super) fn flush(&mut self) -> Result<(), Error> {
-        match self {
-            Self::Disabled => Ok(()),
-            Self::Enabled(enabled) => enabled.flush(),
         }
     }
 

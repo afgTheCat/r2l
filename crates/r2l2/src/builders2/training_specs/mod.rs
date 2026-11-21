@@ -9,13 +9,13 @@ use crate::{
     normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum OnPolicyLearningLimit {
     RolloutBound { total_rollouts: NonZeroUsize },
     TotalStepBound { total_steps: NonZeroUsize },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum SamplerRolloutMode {
     EpisodeBound { n_episodes: NonZeroUsize },
     StepBound { n_steps: NonZeroUsize },
@@ -71,11 +71,11 @@ pub enum NormalizerConfig {
 }
 
 impl NormalizerConfig {
-    pub fn build(self, shape: Shape) -> Option<ObsNormalizer> {
+    pub fn build(&self, shape: Shape) -> Option<ObsNormalizer> {
         match self {
             NormalizerConfig::Disabled => None,
             NormalizerConfig::Enabled { clip } => {
-                Some(ObsNormalizer::build(NormalizerMode::Update, clip, shape))
+                Some(ObsNormalizer::build(NormalizerMode::Update, *clip, shape))
             }
         }
     }
@@ -88,11 +88,11 @@ pub enum RewardNormalizerConfig {
 }
 
 impl RewardNormalizerConfig {
-    pub fn build(self, count: NonZeroUsize) -> Option<RewardNormalizer> {
+    pub fn build(&self, count: NonZeroUsize) -> Option<RewardNormalizer> {
         match self {
             Self::Disabled => None,
             Self::Enabled { gamma, clip_reward } => {
-                Some(RewardNormalizer::new(count, gamma, clip_reward))
+                Some(RewardNormalizer::new(count, *gamma, *clip_reward))
             }
         }
     }
@@ -118,6 +118,23 @@ enum Backend {
 }
 
 #[derive(Debug, Clone)]
+pub struct EvaluationSettings {
+    pub episodes_per_evaluation: NonZeroUsize,
+    pub evaluation_execution_mode: SamplerExecutionMode,
+    pub rollouts_per_evaluation: NonZeroUsize,
+}
+
+impl Default for EvaluationSettings {
+    fn default() -> Self {
+        Self {
+            rollouts_per_evaluation: NonZeroUsize::new(1).unwrap(),
+            episodes_per_evaluation: NonZeroUsize::new(5).unwrap(),
+            evaluation_execution_mode: SamplerExecutionMode::MultiThreaded,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct AlgorithmSpec {
     pub on_policy_learning_limit: OnPolicyLearningLimit,
     pub sampler_rollout_mode: SamplerRolloutMode,
@@ -131,4 +148,5 @@ pub(super) struct AlgorithmSpec {
     pub backend: Backend,
     pub agent_config: AgentConfig,
     pub seed: Option<u64>,
+    pub evaluation_settings: Option<EvaluationSettings>,
 }

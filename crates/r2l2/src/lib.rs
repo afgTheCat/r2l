@@ -17,7 +17,6 @@ mod inference;
 pub mod normalizer;
 mod recipe;
 mod sampler;
-mod snapshot;
 
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
 pub use builders::{
@@ -50,6 +49,5 @@ pub use r2l_distributions::distributions::sde::SdeConfig;
 pub use r2l_gym::{GymEnv, GymEnvBuilder};
 pub use recipe::{AlgorithmConfig, OnPolicyRecipe};
 pub use sampler::{RolloutMode, SamplerExecutionMode};
-pub use snapshot::Checkpoint;
 mod training;
 pub use training::{Training, TrainingAlgorithm};

@@ -23,39 +23,6 @@ use crate::{
     sampler::RolloutSampler,
 };
 
-// This is the next thing
-pub enum TimingRecorderConfig {
-    Disabled,
-    File(PathBuf),
-    StdOut,
-    FileAndStdOut(PathBuf),
-}
-
-// // better eval settings
-// struct OnPolicySettings {
-//     output_dir: Option<PathBuf>, // base dir where everything should be. The questions is,
-//     episodes_per_evaluation: Option<NonZeroUsize>, // if enabled, evaluates
-// }
-//
-// impl OnPolicyHookConfig {
-//     pub(crate) fn build2<E: Env>(
-//         self,
-//         progress: SharedTrainingProgress,
-//         evlaluation_settings: OnPolicySettings,
-//         construction: crate::training::Construction,
-//     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-//         let command_handler = OnPolicyCommandHandler::new(None);
-//         let hooks = OnPolicyTrainingHooks::new(
-//             progress,
-//             evaluator,
-//             command_handler,
-//             timing_recorder,
-//             construction,
-//         );
-//         todo!()
-//     }
-// }
-
 /// Configures how policies are evaluated during training.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EvaluationSettings {
@@ -277,20 +244,10 @@ impl OnPolicyHookConfig {
                 obs_normalizer,
                 None,
             )?;
-            let artifacts = self
-                .training_artifacts
-                .as_ref()
-                .filter(|config| config.needs_evaluator());
             ScheduledEvaluator::new(
-                BestPolicyEvaluator::new(
-                    sampler,
-                    artifacts.map(|config| config.output_dir.clone()),
-                    artifacts.is_some_and(|config| config.evaluation_results),
-                    artifacts.is_some_and(|config| config.inference_artifacts),
-                )?,
+                BestPolicyEvaluator::new(sampler)?,
                 settings.rollouts_per_evaluation,
                 progress.clone(),
-                self.avg_reward_threshold,
             )
         } else {
             ScheduledEvaluator::disabled()
@@ -303,13 +260,8 @@ impl OnPolicyHookConfig {
             TimingRecorder::disabled()
         };
         let command_handler = OnPolicyCommandHandler::new(None);
-        let hooks = OnPolicyTrainingHooks::new(
-            progress,
-            evaluator,
-            command_handler,
-            timing_recorder,
-            construction,
-        );
+        let hooks =
+            OnPolicyTrainingHooks::new(progress, evaluator, command_handler, timing_recorder);
         Ok(hooks)
     }
 }

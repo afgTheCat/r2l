@@ -3,29 +3,37 @@ use std::{cell::RefCell, num::NonZeroUsize, path::PathBuf, rc::Rc};
 use crate::builders2::training_specs::{OnPolicyLearningLimit, SamplerRolloutMode};
 
 #[derive(Debug, Clone)]
-pub(super) struct ArtifactSettings {
-    output_dir: PathBuf,
-    write_evaluations: bool,
-    write_timings: bool,
-    save_best_policy: bool,
+pub struct ArtifactSettings {
+    pub output_dir: PathBuf,
+    pub write_evaluations: bool,
+    pub write_timings: bool,
+    pub save_best_policy: bool,
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TrainingCounters {
-    completed_rollouts: usize,
-    steps_taken: usize,
-    n_evaluations: usize,
+pub struct TrainingCounters {
+    pub completed_rollouts: usize,
+    pub steps_taken: usize,
+    pub n_evaluations: usize,
 }
 
+// TODO: stupid name tbh
 #[derive(Debug, Clone)]
 pub struct TrainingProgress {
-    counters: TrainingCounters,
-    training_limit: OnPolicyLearningLimit,
-    total_rollouts: Option<usize>,
-    n_envs: NonZeroUsize,
+    pub counters: TrainingCounters,
+    pub training_limit: OnPolicyLearningLimit,
+    pub total_rollouts: Option<usize>,
+    pub n_envs: NonZeroUsize,
 }
 
 pub type SharedTrainingProgress = Rc<RefCell<TrainingProgress>>;
+
+// TODO: eventually we will replace the old impl with the new one
+pub fn shared_progress_to_legacy(
+    progress: SharedTrainingProgress,
+) -> crate::hooks::progress::SharedTrainingProgress {
+    todo!()
+}
 
 impl TrainingProgress {
     pub fn shared(
@@ -49,5 +57,17 @@ impl TrainingProgress {
             n_envs,
         };
         Rc::new(RefCell::new(progress))
+    }
+}
+
+pub struct Resources {
+    artifacts_settings: Option<ArtifactSettings>,
+}
+
+impl Resources {
+    pub fn needs_evaluator(&self) -> bool {
+        self.artifacts_settings
+            .as_ref()
+            .is_some_and(|x| x.write_evaluations || x.save_best_policy)
     }
 }

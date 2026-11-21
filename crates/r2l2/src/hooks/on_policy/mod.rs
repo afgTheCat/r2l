@@ -22,7 +22,6 @@ use crate::hooks::on_policy::evaluation::EvaluationResult;
 use crate::hooks::on_policy::timing::TimingRecord;
 use crate::normalizer::ObsNormalizer;
 use crate::sampler::RolloutSampler;
-use crate::training::Construction;
 
 macro_rules! try_or_break {
     ($hooks:expr, $result:expr) => {
@@ -101,7 +100,6 @@ pub struct OnPolicyTrainingHooks<E: Env + 'static> {
     pub(crate) command_handler: OnPolicyCommandHandler,
     pub(crate) error: Option<Error>,
     pub(crate) reward_threshold: Option<f32>,
-    pub(crate) construction: Construction,
 }
 
 impl<E: Env> OnPolicyTrainingHooks<E> {
@@ -118,7 +116,6 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         evaluator: ScheduledEvaluator<E>,
         command_handler: OnPolicyCommandHandler,
         timing_recorder: TimingRecorder,
-        construction: Construction,
     ) -> Self {
         Self {
             artifacts: Artifacts {
@@ -132,7 +129,6 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
             timing_recorder,
             reward_threshold: None,
             error: None,
-            construction,
         }
     }
 

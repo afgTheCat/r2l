@@ -1,24 +1,17 @@
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
 
 use r2l_core::ModeActorWrapper;
 use r2l_core::on_policy::algorithm::Sampler;
+use r2l_core::tensor::R2lTensor;
 use r2l_core::{
     buffers::{TrajectoryBatch, buffer::TrajectoryView},
     env::Env,
-    error::{Error, Result},
-    models::{Actor, ToSafetensors},
+    error::Result,
+    models::Actor,
 };
 use serde::{Deserialize, Serialize};
-use yaml_serde::to_string;
 
-use crate::normalizer::ObsNormalizer;
-use crate::{
-    OnPolicySampler,
-    constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},
-    csv_artifact::CsvArtifact,
-    hooks::progress::SharedTrainingProgress,
-};
+use crate::{OnPolicySampler, hooks::progress::SharedTrainingProgress};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct EvaluationResult {
@@ -28,6 +21,22 @@ pub(crate) struct EvaluationResult {
 }
 
 impl EvaluationResult {
+    pub(crate) fn from_trajectory_views<'a, T: R2lTensor>(
+        trajectories: impl AsRef<[TrajectoryView<'a, T>]>,
+    ) -> Self {
+        let total_reward = trajectories
+            .as_ref()
+            .iter()
+            .map(|trajectory| trajectory.rewards().iter().sum::<f32>())
+            .sum();
+        let num_episodes: usize = trajectories
+            .as_ref()
+            .iter()
+            .map(TrajectoryView::episode_terminations)
+            .sum();
+        EvaluationResult::new(total_reward, num_episodes)
+    }
+
     pub(crate) fn new(total_reward: f32, num_episodes: usize) -> Self {
         let num_episodes = NonZeroUsize::new(num_episodes).expect("Results cannot be empty");
         Self {
@@ -41,107 +50,14 @@ impl EvaluationResult {
     }
 }
 
-struct BestPolicyArtifacts {
-    best_reward: Option<f32>,
-    normalizer: Option<ObsNormalizer>,
-}
-
-impl BestPolicyArtifacts {
-    fn new(normalizer: Option<ObsNormalizer>) -> Self {
-        Self {
-            best_reward: None,
-            normalizer,
-        }
-    }
-
-    fn write<A: ToSafetensors>(&mut self, folder: &Path, actor: &A, avg_reward: f32) -> Result<()> {
-        if self.best_reward.is_none_or(|r| avg_reward > r) {
-            let bytes = actor.to_safetensors()?;
-            let normalizer = if let Some(normalizer) = &self.normalizer {
-                Some(to_string(&normalizer.snapshot()?).map_err(Error::wrap)?)
-            } else {
-                None
-            };
-            std::fs::write(folder.join(ACTOR_FILE), bytes)?;
-            if let Some(normalizer) = normalizer {
-                std::fs::write(folder.join(NORMALIZER_FILE), normalizer)?;
-            }
-            self.best_reward = Some(avg_reward);
-        }
-        Ok(())
-    }
-}
-
-struct Artifacts {
-    folder: PathBuf,
-    evaluation_results: Option<CsvArtifact<EvaluationResult>>,
-    best_policy: Option<BestPolicyArtifacts>,
-}
-
-impl Artifacts {
-    fn new(
-        folder: PathBuf,
-        evaluation_results: bool,
-        inference_artifacts: bool,
-        normalizer: Option<ObsNormalizer>,
-    ) -> Result<Self> {
-        std::fs::create_dir_all(&folder)?;
-        let evaluation_results = evaluation_results
-            .then(|| CsvArtifact::open(&folder.join(EVALUATIONS_FILE)))
-            .transpose()?;
-        let best_policy = inference_artifacts.then_some(BestPolicyArtifacts::new(normalizer));
-        Ok(Self {
-            folder,
-            evaluation_results,
-            best_policy,
-        })
-    }
-
-    fn write<A: ToSafetensors>(&mut self, actor: &A, eval_result: EvaluationResult) -> Result<()> {
-        let avg_reward = eval_result.avg_reward();
-        if let Some(file) = &mut self.evaluation_results {
-            file.write(&eval_result)?;
-        }
-        if let Some(best_policy) = &mut self.best_policy {
-            best_policy.write(&self.folder, actor, avg_reward)?;
-        }
-        Ok(())
-    }
-}
-
+// TODO: we can probably remove this
 pub(crate) struct BestPolicyEvaluator<E: Env + 'static> {
     sampler: OnPolicySampler<E>,
-    artifacts: Option<Artifacts>,
 }
 
 impl<E: Env> BestPolicyEvaluator<E> {
-    pub(crate) fn best_reward(&self) -> Option<f32> {
-        self.artifacts.as_ref()?.best_policy.as_ref()?.best_reward
-    }
-
-    pub(crate) fn restore_best_reward(&mut self, best_reward: Option<f32>) {
-        if let Some(best_policy) = self.artifacts.as_mut().and_then(|a| a.best_policy.as_mut()) {
-            best_policy.best_reward = best_reward;
-        }
-    }
-
-    pub(crate) fn new(
-        sampler: OnPolicySampler<E>,
-        output_dir: Option<PathBuf>,
-        evaluation_results: bool,
-        inference_artifacts: bool,
-    ) -> Result<Self> {
-        let artifacts = output_dir
-            .map(|output_dir| {
-                Artifacts::new(
-                    output_dir,
-                    evaluation_results,
-                    inference_artifacts,
-                    sampler.obs_normalizer(),
-                )
-            })
-            .transpose()?;
-        Ok(Self { sampler, artifacts })
+    pub(crate) fn new(sampler: OnPolicySampler<E>) -> Result<Self> {
+        Ok(Self { sampler })
     }
 
     fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Clone>(
@@ -151,17 +67,7 @@ impl<E: Env> BestPolicyEvaluator<E> {
         self.sampler.reset_all_envs()?;
         self.sampler.collect_rollouts(actor)?;
         let trajectories = self.sampler.trajectory_views();
-        let total_reward = trajectories
-            .as_ref()
-            .iter()
-            .map(|trajectory| trajectory.rewards().iter().sum::<f32>())
-            .sum();
-        let num_episodes: usize = trajectories
-            .as_ref()
-            .iter()
-            .map(TrajectoryView::episode_terminations)
-            .sum();
-        Ok(EvaluationResult::new(total_reward, num_episodes))
+        Ok(EvaluationResult::from_trajectory_views(trajectories))
     }
 
     pub(super) fn evaluate<A: Actor + Clone>(&mut self, actor: A) -> Result<EvaluationResult> {
@@ -177,7 +83,6 @@ pub(crate) enum ScheduledEvaluator<E: Env + 'static> {
         evaluator: Box<BestPolicyEvaluator<E>>,
         rollouts_per_evaluation: NonZeroUsize,
         progress: SharedTrainingProgress,
-        avg_reward_threshold: Option<f32>,
     },
 }
 
@@ -199,13 +104,11 @@ impl<E: Env> ScheduledEvaluator<E> {
         evaluator: BestPolicyEvaluator<E>,
         rollouts_per_evaluation: NonZeroUsize,
         progress: SharedTrainingProgress,
-        avg_reward_threshold: Option<f32>,
     ) -> Self {
         Self::Enabled {
             evaluator: Box::new(evaluator),
             rollouts_per_evaluation,
             progress,
-            avg_reward_threshold,
         }
     }
 
@@ -226,6 +129,7 @@ impl<E: Env> ScheduledEvaluator<E> {
             .then_some(evaluator)
     }
 
+    // TODO: this does not serve the original pourposes anymore.
     pub(super) fn final_evaluation(&mut self) -> Option<&mut BestPolicyEvaluator<E>> {
         let Self::Enabled {
             evaluator,
