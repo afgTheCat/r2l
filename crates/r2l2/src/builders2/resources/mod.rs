@@ -1,6 +1,13 @@
-use std::{cell::RefCell, num::NonZeroUsize, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc};
 
-use crate::builders2::training_specs::{OnPolicyLearningLimit, SamplerRolloutMode};
+use r2l_core::error::Error;
+
+use crate::{
+    builders2::training_specs::{OnPolicyLearningLimit, SamplerRolloutMode},
+    constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
+    csv_artifact::CsvArtifact,
+    hooks::on_policy::{Artifacts, BestPolicyWriter},
+};
 
 #[derive(Debug, Clone)]
 pub struct ArtifactSettings {
@@ -8,6 +15,29 @@ pub struct ArtifactSettings {
     pub write_evaluations: bool,
     pub write_timings: bool,
     pub save_best_policy: bool,
+}
+
+impl ArtifactSettings {
+    fn to_artifacts(&self) -> Result<Artifacts, Error> {
+        let dir = &self.output_dir;
+        if self.save_best_policy || self.write_evaluations || self.write_timings {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Artifacts {
+            policy_writer: self.save_best_policy.then(|| BestPolicyWriter {
+                output_dir: dir.clone(),
+                best_reward: None,
+            }),
+            evaluation_results_writer: self
+                .save_best_policy
+                .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
+                .transpose()?,
+            timing_records_writer: self
+                .write_timings
+                .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
+                .transpose()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,6 +95,14 @@ pub struct Resources {
 }
 
 impl Resources {
+    pub fn artifacts(&self) -> Result<Artifacts, Error> {
+        if let Some(artifact_settings) = self.artifacts_settings.as_ref() {
+            artifact_settings.to_artifacts()
+        } else {
+            Ok(Artifacts::default())
+        }
+    }
+
     pub fn needs_evaluator(&self) -> bool {
         self.artifacts_settings
             .as_ref()

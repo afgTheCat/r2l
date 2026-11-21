@@ -1,9 +1,11 @@
-use std::fs::File;
-use std::io::Write;
+use std::{fs, path::PathBuf};
 
 use r2l_core::buffers::TrajectoryBatch;
 use r2l_core::models::Actor;
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRuntime};
+
+use crate::TrainingArtifactsConfig;
+use crate::constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE, TRAINING_TIMINGS_FILE};
 pub(crate) mod commands;
 pub(crate) mod evaluation;
 pub(crate) mod timing;
@@ -32,10 +34,9 @@ macro_rules! try_or_break {
     };
 }
 
-struct BestPolicyWriter {
-    best_reward: Option<f32>,
-    policy_file: File,
-    normalizer_file: File,
+pub struct BestPolicyWriter {
+    pub best_reward: Option<f32>,
+    pub output_dir: PathBuf,
 }
 
 impl BestPolicyWriter {
@@ -48,23 +49,52 @@ impl BestPolicyWriter {
         let avg_reward = eval_results.avg_reward();
         if self.best_reward.is_none_or(|r| avg_reward > r) {
             let bytes = actor.to_safetensors()?;
-            self.policy_file.write(&bytes)?;
+            let normalizer = normalizer
+                .map(|n| to_string(&n.snapshot()?).map_err(Error::wrap))
+                .transpose()?;
+            fs::write(self.output_dir.join(ACTOR_FILE), bytes)?;
             if let Some(normalizer) = normalizer {
-                let normalizer = to_string(&normalizer.snapshot()?).map_err(Error::wrap)?;
-                self.normalizer_file.write(&normalizer.into_bytes())?;
+                fs::write(self.output_dir.join(NORMALIZER_FILE), normalizer)?;
             }
+            self.best_reward = Some(avg_reward);
         }
         Ok(())
     }
 }
 
+#[derive(Default)]
 pub struct Artifacts {
-    policy_writer: Option<BestPolicyWriter>,
-    evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
-    timing_records_writer: Option<CsvArtifact<TimingRecord>>,
+    pub policy_writer: Option<BestPolicyWriter>,
+    pub evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
+    pub timing_records_writer: Option<CsvArtifact<TimingRecord>>,
 }
 
 impl Artifacts {
+    pub fn needs_evaluator(&self) -> bool {
+        self.policy_writer.is_some() || self.evaluation_results_writer.is_some()
+    }
+
+    pub(crate) fn new(config: &TrainingArtifactsConfig) -> Result<Self, Error> {
+        let dir = &config.output_dir;
+        if config.inference_artifacts || config.evaluation_results || config.training_timings {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Self {
+            policy_writer: config.inference_artifacts.then(|| BestPolicyWriter {
+                output_dir: dir.clone(),
+                best_reward: None,
+            }),
+            evaluation_results_writer: config
+                .evaluation_results
+                .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
+                .transpose()?,
+            timing_records_writer: config
+                .training_timings
+                .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
+                .transpose()?,
+        })
+    }
+
     fn write_evaluation_results<A: Actor + ToSafetensors>(
         &mut self,
         eval_results: EvaluationResult,
@@ -116,18 +146,16 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         evaluator: ScheduledEvaluator<E>,
         command_handler: OnPolicyCommandHandler,
         timing_recorder: TimingRecorder,
+        artifacts: Artifacts,
+        reward_threshold: Option<f32>,
     ) -> Self {
         Self {
-            artifacts: Artifacts {
-                policy_writer: None,
-                evaluation_results_writer: None,
-                timing_records_writer: None,
-            },
+            artifacts,
             progress,
             evaluator,
             command_handler,
             timing_recorder,
-            reward_threshold: None,
+            reward_threshold,
             error: None,
         }
     }

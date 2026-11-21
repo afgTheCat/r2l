@@ -11,11 +11,14 @@ use r2l_core::{
 use training_specs::AlgorithmSpec;
 
 use crate::{
-    RolloutMode,
-    builders2::resources::{
-        Resources, SharedTrainingProgress, TrainingProgress, shared_progress_to_legacy,
+    OnPolicyTrainingHooks, RolloutMode,
+    builders2::resources::{Resources, TrainingProgress, shared_progress_to_legacy},
+    hooks::on_policy::{
+        Artifacts,
+        commands::OnPolicyCommandHandler,
+        evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
+        timing::TimingRecorder,
     },
-    hooks::on_policy::evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
     normalizer::{ObsNormalizer, RewardNormalizer},
     sampler::RolloutSampler,
 };
@@ -29,11 +32,12 @@ struct OnPolicyBuilder<E: Env + 'static> {
 impl<E: Env + 'static> OnPolicyBuilder<E> {
     fn build_evaluator(
         &self,
+        artifacts: &Artifacts,
         obs_normalizer: Option<ObsNormalizer>,
         reward_normalizer: Option<RewardNormalizer>,
-        progress: SharedTrainingProgress,
+        progress: crate::hooks::progress::SharedTrainingProgress,
     ) -> Result<ScheduledEvaluator<E>, Error> {
-        if self.spec.avg_reward_threshold.is_some() || self.resources.needs_evaluator() {
+        if self.spec.avg_reward_threshold.is_some() || artifacts.needs_evaluator() {
             let evaluation_settings = self.spec.evaluation_settings.clone().unwrap_or_default();
             let sampler = RolloutSampler::new(
                 self.env_builder.clone(),
@@ -43,7 +47,6 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
                 reward_normalizer,
             )?;
             let evaluator = BestPolicyEvaluator::new(sampler)?;
-            let progress = shared_progress_to_legacy(progress);
             let evaluator = ScheduledEvaluator::new(
                 evaluator,
                 evaluation_settings.rollouts_per_evaluation,
@@ -55,6 +58,44 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
         }
     }
 
+    fn timing_recorder(
+        &self,
+        artifacts: &Artifacts,
+        progress: crate::hooks::progress::SharedTrainingProgress,
+    ) -> TimingRecorder {
+        if artifacts.timing_records_writer.is_some() {
+            TimingRecorder::create(progress)
+        } else {
+            TimingRecorder::disabled()
+        }
+    }
+
+    fn training_hooks(
+        &self,
+        progress: crate::hooks::progress::SharedTrainingProgress,
+        obs_normalizer: Option<ObsNormalizer>,
+        reward_normalizer: Option<RewardNormalizer>,
+    ) -> Result<OnPolicyTrainingHooks<E>, Error> {
+        let artifacts = self.resources.artifacts()?;
+        let timing_recorder = self.timing_recorder(&artifacts, progress.clone());
+        let evaluator = self.build_evaluator(
+            &artifacts,
+            obs_normalizer,
+            reward_normalizer,
+            progress.clone(),
+        )?;
+        let command_handler = OnPolicyCommandHandler::new(None);
+        let training_hooks = OnPolicyTrainingHooks::new(
+            progress,
+            evaluator,
+            command_handler,
+            timing_recorder,
+            artifacts,
+            self.spec.avg_reward_threshold,
+        );
+        Ok(training_hooks)
+    }
+
     fn build(self) -> Result<(), Error> {
         let n_envs = self.env_builder.num_envs();
         let description = self.env_builder.env_description()?;
@@ -64,6 +105,8 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
             self.spec.sampler_rollout_mode.clone(),
             NonZeroUsize::new(n_envs).unwrap(),
         );
+        // TODO: eventually we will not need thiss
+        let progress = shared_progress_to_legacy(progress);
         let obs_normalizer = self.spec.obs_normalizer_config.build(observation_shape);
         let reward_normalizer = self
             .spec
@@ -76,7 +119,7 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
             obs_normalizer.clone(),
             reward_normalizer.clone(),
         )?;
-        let evaluator = self.build_evaluator(obs_normalizer, reward_normalizer, progress);
+        let training_hooks = self.training_hooks(progress, obs_normalizer, reward_normalizer);
         Ok(())
     }
 }

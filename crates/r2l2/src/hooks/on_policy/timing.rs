@@ -1,15 +1,8 @@
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use r2l_core::error::Error;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{
-    constants::TRAINING_TIMINGS_FILE, csv_artifact::CsvArtifact,
-    hooks::progress::SharedTrainingProgress,
-};
+use crate::hooks::progress::SharedTrainingProgress;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Phase {
@@ -66,7 +59,6 @@ impl TimingRecord {
 }
 
 pub(crate) struct EnabledTimingRecorder {
-    file: Option<CsvArtifact<TimingRecord>>,
     progress: SharedTrainingProgress,
     pub timings: TrainingLoopTimings,
     phase_recorder: Option<RecordedPhase>,
@@ -113,25 +105,13 @@ impl TimingRecorder {
         Self::Disabled
     }
 
-    /// Creates a CSV recorder for training phase durations.
-    ///
-    /// # Arguments
-    ///
-    /// * `output_dir` - Directory in which the timings CSV is created.
-    /// * `progress` - Training progress used to label each timings row.
-    pub(crate) fn create(
-        output_dir: &Path,
-        progress: SharedTrainingProgress,
-    ) -> Result<Self, Error> {
-        std::fs::create_dir_all(output_dir)?;
-        let file = CsvArtifact::open(&output_dir.join(TRAINING_TIMINGS_FILE))?;
-        Ok(Self::Enabled(Box::new(EnabledTimingRecorder {
-            file: Some(file),
+    pub(crate) fn create(progress: SharedTrainingProgress) -> Self {
+        Self::Enabled(Box::new(EnabledTimingRecorder {
             progress,
             timings: TrainingLoopTimings::default(),
             phase_recorder: None,
             training_started: Instant::now(),
-        })))
+        }))
     }
 
     pub(super) fn init(&mut self) {

@@ -10,6 +10,7 @@ use crate::{
     OnPolicyTrainingHooks, RolloutMode, SamplerExecutionMode, TrainingLimit,
     hooks::{
         on_policy::{
+            Artifacts,
             commands::OnPolicyCommandHandler,
             evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
             timing::TimingRecorder,
@@ -255,13 +256,25 @@ impl OnPolicyHookConfig {
         let timing_recorder = if let Some(config) = &self.training_artifacts
             && config.training_timings
         {
-            TimingRecorder::create(&config.output_dir, progress.clone())?
+            TimingRecorder::create(progress.clone())
         } else {
             TimingRecorder::disabled()
         };
         let command_handler = OnPolicyCommandHandler::new(None);
-        let hooks =
-            OnPolicyTrainingHooks::new(progress, evaluator, command_handler, timing_recorder);
+        let artifacts = self
+            .training_artifacts
+            .as_ref()
+            .map(Artifacts::new)
+            .transpose()?
+            .unwrap_or_default();
+        let hooks = OnPolicyTrainingHooks::new(
+            progress,
+            evaluator,
+            command_handler,
+            timing_recorder,
+            artifacts,
+            self.avg_reward_threshold,
+        );
         Ok(hooks)
     }
 }
