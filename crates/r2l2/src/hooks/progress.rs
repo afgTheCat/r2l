@@ -118,18 +118,14 @@ impl TrainingProgress {
                 RolloutMode::EpisodeBound { .. } => None,
             },
         };
-        Self {
+        let progress = Self {
             counters: TrainingCounters::default(),
             training_limit,
             total_rollouts,
             n_envs,
-        }
-        .into_shared()
-    }
+        };
 
-    /// Wraps owned progress in fresh storage shared by the restored hooks.
-    pub(crate) fn into_shared(self) -> SharedTrainingProgress {
-        Rc::new(RefCell::new(self))
+        Rc::new(RefCell::new(progress))
     }
 
     /// Records a collected rollout and its sampled steps before the learning pass.

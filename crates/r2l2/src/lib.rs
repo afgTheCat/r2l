@@ -9,6 +9,7 @@ pub use r2l_core::on_policy::algorithm::{
 pub mod backend;
 /// Algorithm and network builders.
 pub mod builders;
+pub mod builders2;
 mod constants;
 mod csv_artifact;
 mod hooks;
