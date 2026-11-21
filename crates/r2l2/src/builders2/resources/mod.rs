@@ -18,7 +18,7 @@ pub struct ArtifactSettings {
 }
 
 impl ArtifactSettings {
-    fn to_artifacts(&self) -> Result<Artifacts, Error> {
+    pub fn to_artifacts(&self) -> Result<Artifacts, Error> {
         let dir = &self.output_dir;
         if self.save_best_policy || self.write_evaluations || self.write_timings {
             fs::create_dir_all(dir)?;
@@ -29,7 +29,7 @@ impl ArtifactSettings {
                 best_reward: None,
             }),
             evaluation_results_writer: self
-                .save_best_policy
+                .write_evaluations
                 .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
                 .transpose()?,
             timing_records_writer: self
@@ -91,7 +91,7 @@ impl TrainingProgress {
 }
 
 pub struct Resources {
-    artifacts_settings: Option<ArtifactSettings>,
+    pub artifacts_settings: Option<ArtifactSettings>,
 }
 
 impl Resources {
@@ -101,11 +101,5 @@ impl Resources {
         } else {
             Ok(Artifacts::default())
         }
-    }
-
-    pub fn needs_evaluator(&self) -> bool {
-        self.artifacts_settings
-            .as_ref()
-            .is_some_and(|x| x.write_evaluations || x.save_best_policy)
     }
 }

@@ -167,6 +167,10 @@ impl<T: R2lTensor> EnvDescription<T> {
     pub fn observation_size(&self) -> usize {
         self.observation_space.size()
     }
+
+    pub fn convert<T2: R2lTensor>(self) -> EnvDescription<T2> {
+        todo!()
+    }
 }
 
 /// Result of one environment step.

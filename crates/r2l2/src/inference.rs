@@ -77,10 +77,10 @@ pub(crate) enum InferenceObservationMode {
 /// Serializable recipe for reconstructing an inference runtime.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InferenceConfig {
-    policy_builder: PolicyBuilder,
-    description: EnvDescription<VecTensor>,
-    observation_mode: InferenceObservationMode,
-    backend: BackendConfig,
+    pub policy_builder: PolicyBuilder,
+    pub description: EnvDescription<VecTensor>,
+    pub observation_mode: InferenceObservationMode,
+    pub backend: BackendConfig,
 }
 
 impl InferenceConfig {

@@ -50,6 +50,12 @@ pub struct PolicyBuilder {
     pub sde: SdeConfig,
 }
 
+impl PolicyBuilder {
+    pub fn to_legacy(&self) -> crate::builders::PolicyBuilder {
+        todo!()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LearnerConfig {
     pub policy_config: PolicyBuilder,
@@ -106,15 +112,21 @@ pub struct PPOConfig {
 }
 
 #[derive(Debug, Clone)]
-enum AgentConfig {
+pub enum AgentConfig {
     PPO(PPOConfig),
     A2C,
 }
 
 #[derive(Debug, Clone)]
-enum Backend {
+pub enum Backend {
     Candle(CandleDevice),
     Burn(BurnBackendConfig),
+}
+
+impl Backend {
+    pub fn to_legacy(&self) -> crate::BackendConfig {
+        todo!()
+    }
 }
 
 #[derive(Debug, Clone)]

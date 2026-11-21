@@ -5,7 +5,7 @@ pub mod training_specs;
 use std::num::NonZeroUsize;
 
 use r2l_core::{
-    env::{Env, EnvBuilderType},
+    env::{Env, EnvBuilderType, EnvDescription},
     error::Error,
 };
 use training_specs::AlgorithmSpec;
@@ -19,7 +19,8 @@ use crate::{
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
         timing::TimingRecorder,
     },
-    normalizer::{ObsNormalizer, RewardNormalizer},
+    inference::{InferenceConfig, InferenceObservationMode},
+    normalizer::{NormalizerMode, ObsNormalizer},
     sampler::RolloutSampler,
 };
 
@@ -30,11 +31,33 @@ struct OnPolicyBuilder<E: Env + 'static> {
 }
 
 impl<E: Env + 'static> OnPolicyBuilder<E> {
+    fn artifacts(
+        &self,
+        description: EnvDescription<E::Tensor>,
+        observation_mode: InferenceObservationMode,
+    ) -> Result<Artifacts, Error> {
+        let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
+            return Ok(Artifacts::default());
+        };
+        if artifact_settings.save_best_policy {
+            let policy_builder = self.spec.learner_config.policy_config.to_legacy();
+            let backend = self.spec.backend.to_legacy();
+            let description = description.convert();
+            let config = InferenceConfig {
+                policy_builder,
+                description,
+                backend,
+                observation_mode,
+            };
+            config.write_to_dir(&artifact_settings.output_dir)?;
+        }
+        artifact_settings.to_artifacts()
+    }
+
     fn build_evaluator(
         &self,
         artifacts: &Artifacts,
         obs_normalizer: Option<ObsNormalizer>,
-        reward_normalizer: Option<RewardNormalizer>,
         progress: crate::hooks::progress::SharedTrainingProgress,
     ) -> Result<ScheduledEvaluator<E>, Error> {
         if self.spec.avg_reward_threshold.is_some() || artifacts.needs_evaluator() {
@@ -43,8 +66,8 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
                 self.env_builder.clone(),
                 evaluation_settings.evaluation_execution_mode,
                 RolloutMode::episode_bound(evaluation_settings.episodes_per_evaluation.into()),
-                obs_normalizer,
-                reward_normalizer,
+                obs_normalizer.map(|on| on.with_mode(NormalizerMode::ReadOnly)),
+                None,
             )?;
             let evaluator = BestPolicyEvaluator::new(sampler)?;
             let evaluator = ScheduledEvaluator::new(
@@ -74,16 +97,15 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
         &self,
         progress: crate::hooks::progress::SharedTrainingProgress,
         obs_normalizer: Option<ObsNormalizer>,
-        reward_normalizer: Option<RewardNormalizer>,
+        description: EnvDescription<E::Tensor>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-        let artifacts = self.resources.artifacts()?;
+        let obesrvation_mode = obs_normalizer
+            .as_ref()
+            .and_then(|_| Some(InferenceObservationMode::Normalized))
+            .unwrap_or(InferenceObservationMode::Raw);
+        let artifacts = self.artifacts(description, obesrvation_mode)?;
         let timing_recorder = self.timing_recorder(&artifacts, progress.clone());
-        let evaluator = self.build_evaluator(
-            &artifacts,
-            obs_normalizer,
-            reward_normalizer,
-            progress.clone(),
-        )?;
+        let evaluator = self.build_evaluator(&artifacts, obs_normalizer, progress.clone())?;
         let command_handler = OnPolicyCommandHandler::new(None);
         let training_hooks = OnPolicyTrainingHooks::new(
             progress,
@@ -117,9 +139,9 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
             self.spec.sampler_execution_mode,
             self.spec.sampler_rollout_mode.to_legacy_mode(),
             obs_normalizer.clone(),
-            reward_normalizer.clone(),
+            reward_normalizer,
         )?;
-        let training_hooks = self.training_hooks(progress, obs_normalizer, reward_normalizer);
+        let training_hooks = self.training_hooks(progress, obs_normalizer, description)?;
         Ok(())
     }
 }
