@@ -59,14 +59,13 @@ impl BestPolicyWriter {
     }
 }
 
-pub struct Artifacts2 {
+pub struct Artifacts {
     policy_writer: Option<BestPolicyWriter>,
     evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
     timing_records_writer: Option<CsvArtifact<TimingRecord>>,
-    progress: SharedTrainingProgress,
 }
 
-impl Artifacts2 {
+impl Artifacts {
     fn write_evaluation_results<A: Actor + ToSafetensors>(
         &mut self,
         eval_results: EvaluationResult,
@@ -91,32 +90,11 @@ impl Artifacts2 {
         };
         training_records.write(&timing_record)
     }
-
-    fn write_timing_records(&mut self, recorder: &mut TimingRecorder) -> Result<(), Error> {
-        let TimingRecorder::Enabled(recorder) = recorder else {
-            return Ok(());
-        };
-        // TODO: was taking stuff required here?
-        let timings = std::mem::take(&mut recorder.timings);
-        let Some(training_records) = self.timing_records_writer.as_mut() else {
-            return Ok(());
-        };
-        let completed_rollouts = self.progress.borrow().completed_rollouts();
-        let timing_record = TimingRecord {
-            rollout: completed_rollouts,
-            collect_ms: timings.collection.as_secs_f64() * 1000.0,
-            learn_ms: timings.training.as_secs_f64() * 1000.0,
-            evaluate_ms: timings.evaluation.as_secs_f64() * 1000.0,
-            total_ms: recorder.training_started.elapsed().as_secs_f64() * 1000.0,
-        };
-        training_records.write(&timing_record)?;
-        Ok(())
-    }
 }
 
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<E: Env + 'static> {
-    pub(crate) artifacts: Artifacts2,
+    pub(crate) artifacts: Artifacts,
     pub(crate) timing_recorder: TimingRecorder,
     pub(crate) progress: SharedTrainingProgress,
     pub(crate) evaluator: ScheduledEvaluator<E>,
@@ -143,11 +121,10 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         construction: Construction,
     ) -> Self {
         Self {
-            artifacts: Artifacts2 {
+            artifacts: Artifacts {
                 policy_writer: None,
                 evaluation_results_writer: None,
                 timing_records_writer: None,
-                progress: progress.clone(),
             },
             progress,
             evaluator,
