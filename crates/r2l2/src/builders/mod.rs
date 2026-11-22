@@ -31,7 +31,7 @@ use r2l_gym::{GymEnv, GymEnvBuilder};
 // pub use sampler::{ObsNormalizerConfig, RewardNormalizerConfig, SamplerConfiguration};
 use serde::{Deserialize, Serialize};
 
-pub use crate::backend::{BurnBackendConfig, CandleDevice};
+pub use crate::backend::{BurnBackendConfig, CandleDeviceConfig};
 use crate::normalizer::{NormalizerConfig, RewardNormalizerConfig};
 use crate::sampler::{RolloutMode, SamplerBuilder, SamplerExecutionMode};
 use crate::{
@@ -489,7 +489,10 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
     /// # Arguments
     ///
     /// * `device` - Device kind and ordinal to initialize when building the algorithm.
-    pub fn with_candle(self, device: CandleDevice) -> OnPolicyBuilder<A, CandleDevice, E>
+    pub fn with_candle(
+        self,
+        device: CandleDeviceConfig,
+    ) -> OnPolicyBuilder<A, CandleDeviceConfig, E>
     where
         A: BuildAgent<CandlePolicyValueLearner>,
     {
@@ -677,10 +680,10 @@ impl<B: BuildLearner, E: Env> OnPolicyBuilder<PPOConfig, B, E> {
 }
 
 /// Default PPO builder using Candle and direct, step-bounded sampling.
-pub type PPOBuilder<E, B = CandleDevice> = OnPolicyBuilder<PPOConfig, B, E>;
+pub type PPOBuilder<E, B = CandleDeviceConfig> = OnPolicyBuilder<PPOConfig, B, E>;
 
 /// Default A2C builder using Candle and direct, step-bounded sampling.
-pub type A2CBuilder<E, B = CandleDevice> = OnPolicyBuilder<A2CConfig, B, E>;
+pub type A2CBuilder<E, B = CandleDeviceConfig> = OnPolicyBuilder<A2CConfig, B, E>;
 
 impl<E: Env> PPOBuilder<E> {
     /// Creates a PPO builder using homogeneous environments.
@@ -699,7 +702,7 @@ impl<E: Env> PPOBuilder<E> {
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
         Ok(OnPolicyBuilder::from_parts(
             PPOConfig::default(),
-            CandleDevice::Cpu,
+            CandleDeviceConfig::Cpu,
             OnPolicyConfig::default(),
             env_builder,
         ))
@@ -723,7 +726,7 @@ impl<E: Env> A2CBuilder<E> {
         let env_builder = EnvBuilderType::homogeneous(env_builder, num_envs)?;
         Ok(OnPolicyBuilder::from_parts(
             A2CConfig,
-            CandleDevice::Cpu,
+            CandleDeviceConfig::Cpu,
             OnPolicyConfig::default(),
             env_builder,
         ))

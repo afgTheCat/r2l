@@ -4,36 +4,50 @@ pub mod training_specs;
 
 use std::num::NonZeroUsize;
 
+use r2l_agents::on_policy_algorithms::ppo::PPO;
 use r2l_core::{
     env::{Env, EnvBuilderType, EnvDescription},
     error::Error,
+    on_policy::algorithm::{OnPolicyAlgorithm, OnPolicyRuntime},
+};
+use r2l_distributions::learning_modules::candle_lm::{
+    PolicyValueLearner as CandlePolicyValueLearner, PolicyValueOptimizer,
 };
 use training_specs::AlgorithmSpec;
 
 use crate::{
-    OnPolicyTrainingHooks, RolloutMode,
+    LearningHook, OnPolicyTrainingHooks, PPOSettings, RolloutMode,
     builders2::resources::{Resources, TrainingProgress, shared_progress_to_legacy},
-    hooks::on_policy::{
-        Artifacts,
-        commands::OnPolicyCommandHandler,
-        evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
-        timing::TimingRecorder,
+    hooks::{
+        on_policy::{
+            Artifacts,
+            commands::OnPolicyCommandHandler,
+            evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
+            timing::TimingRecorder,
+        },
+        progress,
     },
     inference::{InferenceConfig, InferenceObservationMode},
     normalizer::{NormalizerMode, ObsNormalizer},
     sampler::RolloutSampler,
 };
 
-struct OnPolicyBuilder<E: Env + 'static> {
+struct CandlePPO;
+struct BurnPPO;
+struct CandleA2C;
+struct BurnA2C;
+
+struct OnPolicyBuilder<E: Env + 'static, ALG> {
     spec: AlgorithmSpec,
     env_builder: EnvBuilderType<E>,
     resources: Resources,
+    algorithm: ALG,
 }
 
-impl<E: Env + 'static> OnPolicyBuilder<E> {
+impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
     fn artifacts(
         &self,
-        description: EnvDescription<E::Tensor>,
+        description: &EnvDescription<E::Tensor>,
         observation_mode: InferenceObservationMode,
     ) -> Result<Artifacts, Error> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
@@ -81,30 +95,22 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
         }
     }
 
-    fn timing_recorder(
-        &self,
-        artifacts: &Artifacts,
-        progress: crate::hooks::progress::SharedTrainingProgress,
-    ) -> TimingRecorder {
-        if artifacts.timing_records_writer.is_some() {
-            TimingRecorder::create(progress)
-        } else {
-            TimingRecorder::disabled()
-        }
-    }
-
     fn training_hooks(
         &self,
         progress: crate::hooks::progress::SharedTrainingProgress,
         obs_normalizer: Option<ObsNormalizer>,
-        description: EnvDescription<E::Tensor>,
+        description: &EnvDescription<E::Tensor>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
         let obesrvation_mode = obs_normalizer
             .as_ref()
             .and_then(|_| Some(InferenceObservationMode::Normalized))
             .unwrap_or(InferenceObservationMode::Raw);
         let artifacts = self.artifacts(description, obesrvation_mode)?;
-        let timing_recorder = self.timing_recorder(&artifacts, progress.clone());
+        let timing_recorder = if artifacts.timing_records_writer.is_some() {
+            TimingRecorder::create(progress.clone())
+        } else {
+            TimingRecorder::disabled()
+        };
         let evaluator = self.build_evaluator(&artifacts, obs_normalizer, progress.clone())?;
         let command_handler = OnPolicyCommandHandler::new(None);
         let training_hooks = OnPolicyTrainingHooks::new(
@@ -118,17 +124,22 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
         Ok(training_hooks)
     }
 
-    fn build(self) -> Result<(), Error> {
+    fn training_progress(&self) -> crate::builders2::resources::SharedTrainingProgress {
         let n_envs = self.env_builder.num_envs();
-        let description = self.env_builder.env_description()?;
-        let observation_shape = description.observation_shape();
-        let progress = TrainingProgress::shared(
+        TrainingProgress::shared(
             self.spec.on_policy_learning_limit,
             self.spec.sampler_rollout_mode.clone(),
             NonZeroUsize::new(n_envs).unwrap(),
-        );
-        // TODO: eventually we will not need thiss
-        let progress = shared_progress_to_legacy(progress);
+        )
+    }
+
+    fn build_sampler_and_training_hooks(
+        &self,
+        description: &EnvDescription<E::Tensor>,
+        progress: crate::hooks::progress::SharedTrainingProgress,
+    ) -> Result<(RolloutSampler<E>, OnPolicyTrainingHooks<E>), Error> {
+        let n_envs = self.env_builder.num_envs();
+        let observation_shape = description.observation_shape();
         let obs_normalizer = self.spec.obs_normalizer_config.build(observation_shape);
         let reward_normalizer = self
             .spec
@@ -142,6 +153,32 @@ impl<E: Env + 'static> OnPolicyBuilder<E> {
             reward_normalizer,
         )?;
         let training_hooks = self.training_hooks(progress, obs_normalizer, description)?;
-        Ok(())
+        Ok((sampler, training_hooks))
+    }
+}
+
+impl<E: Env + 'static> OnPolicyBuilder<E, CandlePPO> {
+    fn build(
+        self,
+    ) -> Result<
+        OnPolicyAlgorithm<
+            PPO<CandlePolicyValueLearner, LearningHook<PPOSettings>>,
+            RolloutSampler<E>,
+            OnPolicyTrainingHooks<E>,
+        >,
+        Error,
+    > {
+        let progress = self.training_progress();
+        let progress = shared_progress_to_legacy(progress);
+        let description = self.env_builder.env_description()?;
+        let (sampler, hooks) =
+            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let learner = self.spec.try_candle_learner(&description)?;
+        let log_progress = self.resources.log_progress;
+        let agent = self.spec.ppo_algorithm(learner, progress, log_progress)?;
+        Ok(OnPolicyAlgorithm {
+            runtime: OnPolicyRuntime { agent, sampler },
+            hooks,
+        })
     }
 }

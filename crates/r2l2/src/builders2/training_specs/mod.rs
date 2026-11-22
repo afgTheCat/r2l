@@ -1,11 +1,38 @@
 use std::num::NonZeroUsize;
 
-use r2l_core::{Shape, networks::NetworkConfig};
-use r2l_distributions::distributions::sde::SdeConfig;
+use burn::tensor::Device as BurnDevice;
+use candle_core::{DType, Device as CandleDevice};
+use candle_nn::{VarBuilder, VarMap};
+use r2l_agents::on_policy_algorithms::ppo::{PPO, PPOParams};
+use r2l_core::{
+    Shape,
+    env::{EnvDescription, Space},
+    error::{Error, TensorError::Candle},
+    networks::NetworkConfig,
+    tensor::{R2lTensor, VecTensor},
+};
+use r2l_distributions::learning_modules::candle_lm::{
+    PolicyValueLearner as CandlePolicyValueLearner, PolicyValueOptimizer,
+};
+use r2l_distributions::{
+    DiagGaussian, Network,
+    distributions::sde::SdeConfig,
+    learning_modules::{burn_lm::BurnDistributionKind, candle_lm::CandleDistributionKind},
+};
+use r2l_distributions::{
+    OnPolicyLearner,
+    learning_modules::burn_lm::{
+        PolicyValueLearner as BurnPolicyValueLearner,
+        PolicyValueOptimizer as BurnPolicyValueOptimizer,
+    },
+};
 
 use crate::{
-    AdamWConfig, BurnBackendConfig, CandleDevice, ClipRangeSchedule, RolloutMode,
-    SamplerExecutionMode,
+    AdamWConfig, ClipRangeSchedule, LearningHook, LearningRateSchedule, PPOSettings, RolloutMode,
+    SamplerExecutionMode, SharedTrainingProgress,
+    backend::{BurnBackendConfig, CandleDeviceConfig},
+    builders::networks::NetworkBuilder,
+    hooks::learning::{TargetKl, reporter::RolloutReporter},
     normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
 };
 
@@ -43,6 +70,15 @@ pub enum OptimizerConfig {
     },
 }
 
+impl OptimizerConfig {
+    pub(super) fn learning_rate_schedules(&self) -> (LearningRateSchedule, LearningRateSchedule) {
+        match self {
+            Self::Joint(config) => (config.learning_rate, config.learning_rate),
+            Self::Split { policy, value } => (policy.learning_rate, value.learning_rate),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PolicyBuilder {
     pub network: NetworkConfig,
@@ -54,6 +90,114 @@ impl PolicyBuilder {
     pub fn to_legacy(&self) -> crate::builders::PolicyBuilder {
         todo!()
     }
+
+    fn sde_action_size<T: R2lTensor>(action_space: &Space<T>) -> Result<usize, Error> {
+        match action_space {
+            Space::Box { shape, .. } => Ok(shape.num_elements()),
+            _ => Err(r2l_core::error::Error::invalid_parameter(
+                "gSDE action space",
+                "a continuous Box space",
+                format!("{action_space:?}"),
+            )),
+        }
+    }
+
+    pub fn build_burn<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+        device: &burn::tensor::Device,
+    ) -> Result<BurnDistributionKind, Error> {
+        let network = NetworkBuilder::new(self.network.clone());
+        if let config @ SdeConfig::Enabled { .. } = self.sde {
+            let width = Self::sde_action_size(&description.action_space)?;
+            let mean = network.build_burn(
+                &description.observation_space.observation_shape(),
+                width,
+                device,
+            )?;
+            let features = mean
+                .feature_size()
+                .expect("built-in networks expose features");
+            let log_std = burn::Tensor::full([features, width], self.log_std_init, device);
+            let log_std = burn::module::Param::from_tensor(log_std);
+            return Ok(BurnDistributionKind::DiagGaussian(DiagGaussian::with_sde(
+                mean, log_std, config,
+            )?));
+        }
+        BurnDistributionKind::from_space(
+            description.action_space.convert::<VecTensor>()?,
+            &mut |_, width| {
+                network.build_burn(
+                    &description.observation_space.observation_shape(),
+                    width,
+                    device,
+                )
+            },
+            &mut |_, width| {
+                Ok(burn::module::Param::from_tensor(burn::Tensor::full(
+                    [1, width],
+                    self.log_std_init,
+                    device,
+                )))
+            },
+        )
+    }
+
+    pub(crate) fn build_candle<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+        var_builder: &VarBuilder<'_>,
+    ) -> Result<CandleDistributionKind, Error> {
+        let network = NetworkBuilder::new(self.network.clone());
+        if let config @ SdeConfig::Enabled { .. } = self.sde {
+            let width = Self::sde_action_size(&description.action_space)?;
+            let mean = network.build_candle(
+                &description.observation_space.observation_shape(),
+                width,
+                &var_builder.pp("policy"),
+            )?;
+            let features = mean
+                .feature_size()
+                .expect("built-in networks expose features");
+            let log_std = var_builder.pp("policy").get_with_hints(
+                (features, width),
+                "log_std",
+                candle_nn::Init::Const(f64::from(self.log_std_init)),
+            )?;
+            return Ok(CandleDistributionKind::DiagGaussian(
+                DiagGaussian::with_sde(mean, log_std, config)?,
+            ));
+        }
+        CandleDistributionKind::from_space(
+            description.action_space.convert::<VecTensor>()?,
+            &mut |prefix, width| {
+                network.build_candle(
+                    &description.observation_space.observation_shape(),
+                    width,
+                    &var_builder.pp(prefix),
+                )
+            },
+            &mut |prefix, width| {
+                Ok(var_builder.pp(prefix).get_with_hints(
+                    (1, width),
+                    "log_std",
+                    candle_nn::Init::Const(f64::from(self.log_std_init)),
+                )?)
+            },
+        )
+    }
+
+    pub(crate) fn build_candle_with_varmap<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+        device: &CandleDevice,
+    ) -> Result<(CandleDistributionKind, VarMap), Error> {
+        let varmap = VarMap::new();
+        let var_builder =
+            r2l_distributions::networks::candle::seeded_var_builder(&varmap, DType::F32, device);
+        let policy = self.build_candle(description, &var_builder)?;
+        Ok((policy, varmap))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -64,10 +208,31 @@ pub struct LearnerConfig {
 }
 
 #[derive(Debug, Clone)]
-struct LearningHookConfig {
+pub struct LearningHookConfig {
     pub normalize_advantage: bool,
     pub entropy_coeff: f32,
     pub vf_coeff: f32,
+}
+
+impl LearningHookConfig {
+    pub fn build<A>(
+        &self,
+        algorithm: A,
+        optimizer: &OptimizerConfig,
+        progress: SharedTrainingProgress,
+    ) -> LearningHook<A> {
+        let (policy_learning_rate_schedule, value_learning_rate_schedule) =
+            optimizer.learning_rate_schedules();
+        LearningHook {
+            normalize_advantage: self.normalize_advantage,
+            entropy_coeff: self.entropy_coeff,
+            vf_coeff: self.vf_coeff,
+            policy_learning_rate_schedule,
+            value_learning_rate_schedule,
+            progress,
+            algorithm,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -118,12 +283,12 @@ pub enum AgentConfig {
 }
 
 #[derive(Debug, Clone)]
-pub enum Backend {
-    Candle(CandleDevice),
+pub enum BackendConfig {
+    Candle(CandleDeviceConfig),
     Burn(BurnBackendConfig),
 }
 
-impl Backend {
+impl BackendConfig {
     pub fn to_legacy(&self) -> crate::BackendConfig {
         todo!()
     }
@@ -157,8 +322,150 @@ pub(super) struct AlgorithmSpec {
     pub sampler_execution_mode: SamplerExecutionMode,
     pub obs_normalizer_config: NormalizerConfig,
     pub reward_normalizer_config: RewardNormalizerConfig,
-    pub backend: Backend,
+    pub backend: BackendConfig,
     pub agent_config: AgentConfig,
     pub seed: Option<u64>,
     pub evaluation_settings: Option<EvaluationSettings>,
+}
+
+pub enum LearnerKind {
+    BurnPolicyValueLearner(BurnPolicyValueLearner),
+    CandlePolicyValueLearner(CandlePolicyValueLearner),
+}
+
+impl AlgorithmSpec {
+    pub fn build_burn_learner<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+    ) -> Result<BurnPolicyValueLearner, Error> {
+        let device = BurnDevice::flex();
+        let policy = self
+            .learner_config
+            .policy_config
+            .build_burn(description, &device)?;
+        let value_net = NetworkBuilder::new(self.learner_config.value_network.clone()).build_burn(
+            &description.observation_space.observation_shape(),
+            1,
+            &device,
+        )?;
+        let optimizer = match &self.learner_config.optimizer {
+            OptimizerConfig::Joint(config) => BurnPolicyValueOptimizer::joint(
+                &config.burn_config(),
+                config.learning_rate.value(1.0),
+            ),
+            OptimizerConfig::Split {
+                policy: policy_config,
+                value,
+            } => BurnPolicyValueOptimizer::split(
+                &policy_config.burn_config(),
+                policy_config.learning_rate.value(1.0),
+                &value.burn_config(),
+                value.learning_rate.value(1.0),
+            ),
+        };
+        Ok(BurnPolicyValueLearner::new(policy, value_net, optimizer))
+    }
+
+    fn build_candle_learner<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+        candle_config: CandleDeviceConfig,
+    ) -> Result<CandlePolicyValueLearner, Error> {
+        let device = candle_config.build()?;
+        if let Some(seed) = self.seed {
+            crate::backend::Backend::Candle(device.clone()).seed(seed)?;
+        }
+        let (policy, policy_varmap) = self
+            .learner_config
+            .policy_config
+            .build_candle_with_varmap(description, &device)?;
+        let value_varmap = match self.learner_config.optimizer {
+            OptimizerConfig::Joint(_) => policy_varmap.clone(),
+            OptimizerConfig::Split { .. } => candle_nn::VarMap::new(),
+        };
+        let vb = r2l_distributions::networks::candle::seeded_var_builder(
+            &value_varmap,
+            candle_core::DType::F32,
+            &device,
+        );
+        let value = NetworkBuilder::new(self.learner_config.value_network.clone()).build_candle(
+            &description.observation_space.observation_shape(),
+            1,
+            &vb.pp("value"),
+        )?;
+        let optimizer = match &self.learner_config.optimizer {
+            OptimizerConfig::Joint(config) => PolicyValueOptimizer::joint(
+                &policy_varmap,
+                config.candle_params(),
+                config.gradient_clipping.max_norm(),
+            )?,
+            OptimizerConfig::Split { policy, value } => PolicyValueOptimizer::split(
+                &policy_varmap,
+                &value_varmap,
+                policy.candle_params(),
+                value.candle_params(),
+                policy.gradient_clipping.max_norm(),
+                value.gradient_clipping.max_norm(),
+            )?,
+        };
+        CandlePolicyValueLearner::new(policy, value, optimizer, device.clone())
+    }
+
+    pub fn try_candle_learner<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+    ) -> Result<CandlePolicyValueLearner, Error> {
+        match self.backend {
+            BackendConfig::Candle(candle_config) => {
+                self.build_candle_learner(description, candle_config)
+            }
+            BackendConfig::Burn(_burn_config) => {
+                todo!("Construction error")
+            }
+        }
+    }
+
+    pub fn try_burn_learner<T: R2lTensor>(
+        &self,
+        description: &EnvDescription<T>,
+    ) -> Result<BurnPolicyValueLearner, Error> {
+        match self.backend {
+            BackendConfig::Candle(candle_config) => {
+                todo!("Construction error")
+            }
+            BackendConfig::Burn(_burn_config) => self.build_burn_learner(description),
+        }
+    }
+
+    pub fn ppo_algorithm<LM: OnPolicyLearner>(
+        &self,
+        lm: LM,
+        progress: SharedTrainingProgress,
+        log_progress: bool,
+    ) -> Result<PPO<LM, LearningHook<PPOSettings>>, Error> {
+        let AgentConfig::PPO(ppo_config) = &self.agent_config else {
+            todo!("Construction error")
+        };
+        let params = PPOParams {
+            clip_range: ppo_config.clip_range_schedule.initial_value(),
+            gamma: self.on_policy_params.gamma,
+            lambda: self.on_policy_params.lambda,
+            sample_size: self.on_policy_params.sample_size.get(),
+        };
+        let settings = PPOSettings {
+            total_epochs: ppo_config.total_epochs,
+            current_epoch: 0,
+            clip_range_schedule: ppo_config.clip_range_schedule,
+            target_kl: ppo_config.target_kl.map(|target| TargetKl {
+                target,
+                target_exceeded: false,
+            }),
+            reporter: RolloutReporter::new(None, log_progress, progress.borrow().n_envs()),
+        };
+        let hooks =
+            self.learning_hook_config
+                .build(settings, &self.learner_config.optimizer, progress);
+        let ppo = PPO { lm, hooks, params };
+        Ok(ppo)
+    }
 }

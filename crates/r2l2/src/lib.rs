@@ -18,7 +18,7 @@ pub mod normalizer;
 mod recipe;
 mod sampler;
 
-pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDevice};
+pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDeviceConfig};
 pub use builders::{
     A2CBuilder, A2CBurn, A2CCandle, A2CConfig, AdamWConfig, GradientClippingConfig,
     LearningRateSchedule, OnPolicyBuilder, OnPolicyConfig, OptimizerConfig, PPOBuilder, PPOBurn,

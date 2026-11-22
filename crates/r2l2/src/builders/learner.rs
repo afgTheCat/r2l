@@ -20,7 +20,7 @@ use crate::LearningHook;
 use crate::hooks::progress::SharedTrainingProgress;
 use crate::{
     OptimizerConfig,
-    backend::{Backend, BackendConfig, BurnBackendConfig, CandleDevice},
+    backend::{Backend, BackendConfig, BurnBackendConfig, CandleDeviceConfig},
     builders::{networks::NetworkBuilder, policy::PolicyBuilder},
 };
 
@@ -157,7 +157,7 @@ pub trait BuildLearner: Clone + Into<BackendConfig> {
     ) -> Result<Self::Learner, Error>;
 }
 
-impl BuildLearner for CandleDevice {
+impl BuildLearner for CandleDeviceConfig {
     type Learner = CandlePolicyValueLearner;
 
     fn build_learner<T: R2lTensor>(

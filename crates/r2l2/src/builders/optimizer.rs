@@ -19,7 +19,7 @@ pub enum GradientClippingConfig {
 }
 
 impl GradientClippingConfig {
-    pub(super) fn max_norm(self) -> Option<f32> {
+    pub fn max_norm(self) -> Option<f32> {
         match self {
             Self::Disabled => None,
             Self::Norm(max_norm) => Some(max_norm),
@@ -84,7 +84,7 @@ impl Default for AdamWConfig {
 }
 
 impl AdamWConfig {
-    pub(super) fn candle_params(&self) -> ParamsAdamW {
+    pub fn candle_params(&self) -> ParamsAdamW {
         ParamsAdamW {
             lr: self.learning_rate.value(1.0),
             beta1: self.beta1,
@@ -94,7 +94,7 @@ impl AdamWConfig {
         }
     }
 
-    pub(super) fn burn_config(&self) -> BurnAdamW {
+    pub fn burn_config(&self) -> BurnAdamW {
         BurnAdamW::new()
             .with_beta_1(self.beta1 as f32)
             .with_beta_2(self.beta2 as f32)

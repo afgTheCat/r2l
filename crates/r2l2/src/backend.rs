@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// Serializable Candle device kind and ordinal, without runtime device state.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum CandleDevice {
+pub enum CandleDeviceConfig {
     /// Uses the CPU.
     Cpu,
     /// Uses a CUDA device.
@@ -25,7 +25,7 @@ pub enum CandleDevice {
     },
 }
 
-impl CandleDevice {
+impl CandleDeviceConfig {
     pub(crate) fn build(self) -> Result<Device, Error> {
         Ok(match self {
             Self::Cpu => Device::Cpu,
@@ -46,13 +46,13 @@ pub struct BurnBackendConfig;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum BackendConfig {
     /// Candle backend with the selected device.
-    Candle(CandleDevice),
+    Candle(CandleDeviceConfig),
     /// Burn Flex backend configuration.
     Burn(BurnBackendConfig),
 }
 
-impl From<CandleDevice> for BackendConfig {
-    fn from(value: CandleDevice) -> Self {
+impl From<CandleDeviceConfig> for BackendConfig {
+    fn from(value: CandleDeviceConfig) -> Self {
         Self::Candle(value)
     }
 }
@@ -63,7 +63,7 @@ impl From<BurnBackendConfig> for BackendConfig {
     }
 }
 
-impl TryFrom<BackendConfig> for CandleDevice {
+impl TryFrom<BackendConfig> for CandleDeviceConfig {
     type Error = Error;
 
     fn try_from(value: BackendConfig) -> Result<Self, Self::Error> {
@@ -87,7 +87,7 @@ impl TryFrom<BackendConfig> for BurnBackendConfig {
 
 impl Default for BackendConfig {
     fn default() -> Self {
-        Self::Candle(CandleDevice::Cpu)
+        Self::Candle(CandleDeviceConfig::Cpu)
     }
 }
 
@@ -130,5 +130,5 @@ impl Backend {
 /// Backend configurations convertible to and from the serialized backend selection.
 pub trait SupportedBackend: TryFrom<BackendConfig> + TryInto<BackendConfig> {}
 
-impl SupportedBackend for CandleDevice {}
+impl SupportedBackend for CandleDeviceConfig {}
 // impl SupportedBackend for BurnDevice {}

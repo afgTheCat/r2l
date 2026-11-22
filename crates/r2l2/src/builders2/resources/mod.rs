@@ -92,6 +92,7 @@ impl TrainingProgress {
 
 pub struct Resources {
     pub artifacts_settings: Option<ArtifactSettings>,
+    pub log_progress: bool,
 }
 
 impl Resources {
