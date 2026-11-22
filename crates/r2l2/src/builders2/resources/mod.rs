@@ -94,13 +94,3 @@ pub struct Resources {
     pub artifacts_settings: Option<ArtifactSettings>,
     pub log_progress: bool,
 }
-
-impl Resources {
-    pub fn artifacts(&self) -> Result<Artifacts, Error> {
-        if let Some(artifact_settings) = self.artifacts_settings.as_ref() {
-            artifact_settings.to_artifacts()
-        } else {
-            Ok(Artifacts::default())
-        }
-    }
-}

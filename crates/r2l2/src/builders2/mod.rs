@@ -8,24 +8,20 @@ use r2l_agents::on_policy_algorithms::ppo::PPO;
 use r2l_core::{
     env::{Env, EnvBuilderType, EnvDescription},
     error::Error,
-    on_policy::algorithm::{OnPolicyAlgorithm, OnPolicyRuntime},
+    models::ToSafetensors,
+    on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyRuntime},
 };
-use r2l_distributions::learning_modules::candle_lm::{
-    PolicyValueLearner as CandlePolicyValueLearner, PolicyValueOptimizer,
-};
+use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
 use training_specs::AlgorithmSpec;
 
 use crate::{
     LearningHook, OnPolicyTrainingHooks, PPOSettings, RolloutMode,
     builders2::resources::{Resources, TrainingProgress, shared_progress_to_legacy},
-    hooks::{
-        on_policy::{
-            Artifacts,
-            commands::OnPolicyCommandHandler,
-            evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
-            timing::TimingRecorder,
-        },
-        progress,
+    hooks::on_policy::{
+        Artifacts,
+        commands::OnPolicyCommandHandler,
+        evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
+        timing::TimingRecorder,
     },
     inference::{InferenceConfig, InferenceObservationMode},
     normalizer::{NormalizerMode, ObsNormalizer},
@@ -160,14 +156,8 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
 impl<E: Env + 'static> OnPolicyBuilder<E, CandlePPO> {
     fn build(
         self,
-    ) -> Result<
-        OnPolicyAlgorithm<
-            PPO<CandlePolicyValueLearner, LearningHook<PPOSettings>>,
-            RolloutSampler<E>,
-            OnPolicyTrainingHooks<E>,
-        >,
-        Error,
-    > {
+    ) -> Result<BuiltAlgorithm<E, PPO<CandlePolicyValueLearner, LearningHook<PPOSettings>>>, Error>
+    {
         let progress = self.training_progress();
         let progress = shared_progress_to_legacy(progress);
         let description = self.env_builder.env_description()?;
@@ -176,9 +166,18 @@ impl<E: Env + 'static> OnPolicyBuilder<E, CandlePPO> {
         let learner = self.spec.try_candle_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let agent = self.spec.ppo_algorithm(learner, progress, log_progress)?;
-        Ok(OnPolicyAlgorithm {
+        let algorithm = OnPolicyAlgorithm {
             runtime: OnPolicyRuntime { agent, sampler },
             hooks,
+        };
+        Ok(BuiltAlgorithm {
+            spec: self.spec,
+            algorithm,
         })
     }
+}
+
+pub struct BuiltAlgorithm<E: Env + 'static, A: Agent<Actor: ToSafetensors>> {
+    spec: AlgorithmSpec,
+    algorithm: OnPolicyAlgorithm<A, RolloutSampler<E>, OnPolicyTrainingHooks<E>>,
 }
