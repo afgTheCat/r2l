@@ -22,7 +22,7 @@ use crate::{
 use crate::{
     OnPolicyTrainingHooks, RolloutMode,
     hooks::on_policy::{
-        Artifacts,
+        ArtifactsWriter,
         commands::OnPolicyCommandHandler,
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
         timing::TimingRecorder,
@@ -55,9 +55,9 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         &self,
         description: &EnvDescription<E::Tensor>,
         observation_mode: InferenceObservationMode,
-    ) -> Result<Artifacts, Error> {
+    ) -> Result<ArtifactsWriter, Error> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
-            return Ok(Artifacts::default());
+            return Ok(ArtifactsWriter::default());
         };
         if artifact_settings.save_best_policy {
             let policy_builder = self.spec.learner_config.policy_config.to_legacy();
@@ -79,7 +79,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
 
     fn build_evaluator(
         &self,
-        artifacts: &Artifacts,
+        artifacts: &ArtifactsWriter,
         obs_normalizer: Option<ObsNormalizer>,
         progress: crate::hooks::progress::SharedTrainingProgress,
     ) -> Result<ScheduledEvaluator<E>, Error> {
@@ -221,12 +221,11 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
         config: impl Into<Option<TrainingArtifactsConfig>>,
     ) -> Self {
         let config = config.into();
-        self.spec.evaluation_settings =
-            config.as_ref().map(|c| spec::EvaluationSettings {
-                rollouts_per_evaluation: c.evaluation_settings.rollouts_per_evaluation,
-                episodes_per_evaluation: c.evaluation_settings.episodes_per_evaluation,
-                evaluation_execution_mode: c.evaluation_settings.evaluation_execution_mode,
-            });
+        self.spec.evaluation_settings = config.as_ref().map(|c| spec::EvaluationSettings {
+            rollouts_per_evaluation: c.evaluation_settings.rollouts_per_evaluation,
+            episodes_per_evaluation: c.evaluation_settings.episodes_per_evaluation,
+            evaluation_execution_mode: c.evaluation_settings.evaluation_execution_mode,
+        });
         self.resources.artifacts_settings = config.map(|c| ArtifactSettings {
             output_dir: c.output_dir,
             write_evaluations: c.evaluation_results,
@@ -634,9 +633,7 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
         config: crate::normalizer::NormalizerConfig,
     ) -> Self {
         self.spec.obs_normalizer_config = match config {
-            crate::normalizer::NormalizerConfig::Disabled => {
-                spec::NormalizerConfig::Disabled
-            }
+            crate::normalizer::NormalizerConfig::Disabled => spec::NormalizerConfig::Disabled,
             crate::normalizer::NormalizerConfig::Enabled { clip } => {
                 spec::NormalizerConfig::Enabled { clip }
             }

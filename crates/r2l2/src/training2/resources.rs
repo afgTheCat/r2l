@@ -7,7 +7,7 @@ use crate::{
     A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats,
     constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
     csv_artifact::CsvArtifact,
-    hooks::on_policy::{Artifacts, BestPolicyWriter},
+    hooks::on_policy::{ArtifactsWriter, BestPolicyWriter},
 };
 
 #[derive(Debug, Clone)]
@@ -19,12 +19,12 @@ pub struct ArtifactSettings {
 }
 
 impl ArtifactSettings {
-    pub fn to_artifacts(&self) -> Result<Artifacts, Error> {
+    pub fn to_artifacts(&self) -> Result<ArtifactsWriter, Error> {
         let dir = &self.output_dir;
         if self.save_best_policy || self.write_evaluations || self.write_timings {
             fs::create_dir_all(dir)?;
         }
-        Ok(Artifacts {
+        Ok(ArtifactsWriter {
             policy_writer: self.save_best_policy.then(|| BestPolicyWriter {
                 output_dir: dir.clone(),
                 best_reward: None,

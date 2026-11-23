@@ -26,7 +26,7 @@ use crate::{
     OnPolicyTrainingHooks, RolloutMode,
     builders2::resources::Resources,
     hooks::on_policy::{
-        Artifacts,
+        ArtifactsWriter,
         commands::OnPolicyCommandHandler,
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
         timing::TimingRecorder,
@@ -59,9 +59,9 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         &self,
         description: &EnvDescription<E::Tensor>,
         observation_mode: InferenceObservationMode,
-    ) -> Result<Artifacts, Error> {
+    ) -> Result<ArtifactsWriter, Error> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
-            return Ok(Artifacts::default());
+            return Ok(ArtifactsWriter::default());
         };
         if artifact_settings.save_best_policy {
             let policy_builder = self.spec.learner_config.policy_config.to_legacy();
@@ -83,7 +83,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
 
     fn build_evaluator(
         &self,
-        artifacts: &Artifacts,
+        artifacts: &ArtifactsWriter,
         obs_normalizer: Option<ObsNormalizer>,
         progress: crate::hooks::progress::SharedTrainingProgress,
     ) -> Result<ScheduledEvaluator<E>, Error> {

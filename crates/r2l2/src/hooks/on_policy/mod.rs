@@ -63,13 +63,13 @@ impl BestPolicyWriter {
 }
 
 #[derive(Default)]
-pub struct Artifacts {
+pub struct ArtifactsWriter {
     pub policy_writer: Option<BestPolicyWriter>,
     pub evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
     pub timing_records_writer: Option<CsvArtifact<TimingRecord>>,
 }
 
-impl Artifacts {
+impl ArtifactsWriter {
     pub fn needs_evaluator(&self) -> bool {
         self.policy_writer.is_some() || self.evaluation_results_writer.is_some()
     }
@@ -123,7 +123,7 @@ impl Artifacts {
 
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<E: Env + 'static> {
-    pub(crate) artifacts: Artifacts,
+    pub(crate) artifacts: ArtifactsWriter,
     pub(crate) timing_recorder: TimingRecorder,
     pub(crate) progress: SharedTrainingProgress,
     pub(crate) evaluator: ScheduledEvaluator<E>,
@@ -146,7 +146,7 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         evaluator: ScheduledEvaluator<E>,
         command_handler: OnPolicyCommandHandler,
         timing_recorder: TimingRecorder,
-        artifacts: Artifacts,
+        artifacts: ArtifactsWriter,
         reward_threshold: Option<f32>,
     ) -> Self {
         Self {

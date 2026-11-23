@@ -10,7 +10,7 @@ use crate::{
     OnPolicyTrainingHooks, RolloutMode, SamplerExecutionMode, TrainingLimit,
     hooks::{
         on_policy::{
-            Artifacts,
+            ArtifactsWriter,
             commands::OnPolicyCommandHandler,
             evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
             timing::TimingRecorder,
@@ -264,7 +264,7 @@ impl OnPolicyHookConfig {
         let artifacts = self
             .training_artifacts
             .as_ref()
-            .map(Artifacts::new)
+            .map(ArtifactsWriter::new)
             .transpose()?
             .unwrap_or_default();
         let hooks = OnPolicyTrainingHooks::new(
