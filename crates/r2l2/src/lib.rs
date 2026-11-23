@@ -51,3 +51,4 @@ pub use recipe::{AlgorithmConfig, OnPolicyRecipe};
 pub use sampler::{RolloutMode, SamplerExecutionMode};
 mod training;
 pub use training::{Training, TrainingAlgorithm};
+mod training2;
