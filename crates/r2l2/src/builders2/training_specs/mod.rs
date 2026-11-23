@@ -3,11 +3,14 @@ use std::num::NonZeroUsize;
 use burn::tensor::Device as BurnDevice;
 use candle_core::{DType, Device as CandleDevice};
 use candle_nn::{VarBuilder, VarMap};
-use r2l_agents::on_policy_algorithms::ppo::{PPO, PPOParams};
+use r2l_agents::on_policy_algorithms::{
+    a2c::{A2C, A2CParams},
+    ppo::{PPO, PPOParams},
+};
 use r2l_core::{
     Shape,
     env::{EnvDescription, Space},
-    error::{Error, TensorError::Candle},
+    error::Error,
     networks::NetworkConfig,
     tensor::{R2lTensor, VecTensor},
 };
@@ -26,7 +29,9 @@ use r2l_distributions::{
         PolicyValueOptimizer as BurnPolicyValueOptimizer,
     },
 };
+use serde::{Deserialize, Serialize};
 
+use crate::A2CSettings;
 use crate::{
     AdamWConfig, ClipRangeSchedule, LearningHook, LearningRateSchedule, PPOSettings, RolloutMode,
     SamplerExecutionMode, SharedTrainingProgress,
@@ -36,13 +41,13 @@ use crate::{
     normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum OnPolicyLearningLimit {
     RolloutBound { total_rollouts: NonZeroUsize },
     TotalStepBound { total_steps: NonZeroUsize },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum SamplerRolloutMode {
     EpisodeBound { n_episodes: NonZeroUsize },
     StepBound { n_steps: NonZeroUsize },
@@ -50,18 +55,21 @@ pub enum SamplerRolloutMode {
 
 impl SamplerRolloutMode {
     pub fn to_legacy_mode(&self) -> RolloutMode {
-        todo!()
+        match *self {
+            Self::StepBound { n_steps } => RolloutMode::StepBound { n_steps },
+            Self::EpisodeBound { n_episodes } => RolloutMode::EpisodeBound { n_episodes },
+        }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct OnPolicyParams {
     pub gamma: f32,
     pub lambda: f32,
     pub sample_size: NonZeroUsize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum OptimizerConfig {
     Joint(AdamWConfig),
     Split {
@@ -71,6 +79,16 @@ pub enum OptimizerConfig {
 }
 
 impl OptimizerConfig {
+    pub(super) fn for_each_mut(&mut self, mut update: impl FnMut(&mut AdamWConfig)) {
+        match self {
+            Self::Joint(config) => update(config),
+            Self::Split { policy, value } => {
+                update(policy);
+                update(value);
+            }
+        }
+    }
+
     pub(super) fn learning_rate_schedules(&self) -> (LearningRateSchedule, LearningRateSchedule) {
         match self {
             Self::Joint(config) => (config.learning_rate, config.learning_rate),
@@ -79,7 +97,7 @@ impl OptimizerConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PolicyBuilder {
     pub network: NetworkConfig,
     pub log_std_init: f32,
@@ -88,7 +106,11 @@ pub struct PolicyBuilder {
 
 impl PolicyBuilder {
     pub fn to_legacy(&self) -> crate::builders::PolicyBuilder {
-        todo!()
+        crate::builders::PolicyBuilder {
+            network: self.network.clone(),
+            log_std_init: self.log_std_init,
+            sde: self.sde,
+        }
     }
 
     fn sde_action_size<T: R2lTensor>(action_space: &Space<T>) -> Result<usize, Error> {
@@ -200,14 +222,14 @@ impl PolicyBuilder {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct LearnerConfig {
     pub policy_config: PolicyBuilder,
     pub value_network: NetworkConfig,
     pub optimizer: OptimizerConfig,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct LearningHookConfig {
     pub normalize_advantage: bool,
     pub entropy_coeff: f32,
@@ -235,7 +257,7 @@ impl LearningHookConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum NormalizerConfig {
     Disabled,
     Enabled { clip: Option<f32> },
@@ -252,7 +274,7 @@ impl NormalizerConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum RewardNormalizerConfig {
     Disabled,
     Enabled { gamma: f32, clip_reward: f32 },
@@ -269,20 +291,20 @@ impl RewardNormalizerConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PPOConfig {
     pub total_epochs: NonZeroUsize,
     pub clip_range_schedule: ClipRangeSchedule,
     pub target_kl: Option<f32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum AgentConfig {
     PPO(PPOConfig),
     A2C,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum BackendConfig {
     Candle(CandleDeviceConfig),
     Burn(BurnBackendConfig),
@@ -290,11 +312,14 @@ pub enum BackendConfig {
 
 impl BackendConfig {
     pub fn to_legacy(&self) -> crate::BackendConfig {
-        todo!()
+        match *self {
+            Self::Candle(device) => device.into(),
+            Self::Burn(backend) => backend.into(),
+        }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EvaluationSettings {
     pub episodes_per_evaluation: NonZeroUsize,
     pub evaluation_execution_mode: SamplerExecutionMode,
@@ -311,8 +336,8 @@ impl Default for EvaluationSettings {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct AlgorithmSpec {
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct AlgorithmSpec {
     pub on_policy_learning_limit: OnPolicyLearningLimit,
     pub sampler_rollout_mode: SamplerRolloutMode,
     pub on_policy_params: OnPolicyParams,
@@ -338,6 +363,9 @@ impl AlgorithmSpec {
         &self,
         description: &EnvDescription<T>,
     ) -> Result<BurnPolicyValueLearner, Error> {
+        if let Some(seed) = self.seed {
+            crate::backend::Backend::Burn.seed(seed)?;
+        }
         let device = BurnDevice::flex();
         let policy = self
             .learner_config
@@ -420,7 +448,7 @@ impl AlgorithmSpec {
                 self.build_candle_learner(description, candle_config)
             }
             BackendConfig::Burn(_burn_config) => {
-                todo!("Construction error")
+                Err(Error::invalid_parameter("backend", "Candle", "Burn"))
             }
         }
     }
@@ -430,9 +458,7 @@ impl AlgorithmSpec {
         description: &EnvDescription<T>,
     ) -> Result<BurnPolicyValueLearner, Error> {
         match self.backend {
-            BackendConfig::Candle(candle_config) => {
-                todo!("Construction error")
-            }
+            BackendConfig::Candle(_) => Err(Error::invalid_parameter("backend", "Burn", "Candle")),
             BackendConfig::Burn(_burn_config) => self.build_burn_learner(description),
         }
     }
@@ -444,7 +470,7 @@ impl AlgorithmSpec {
         log_progress: bool,
     ) -> Result<PPO<LM, LearningHook<PPOSettings>>, Error> {
         let AgentConfig::PPO(ppo_config) = &self.agent_config else {
-            todo!("Construction error")
+            return Err(Error::invalid_parameter("agent", "PPO", "A2C"));
         };
         let params = PPOParams {
             clip_range: ppo_config.clip_range_schedule.initial_value(),
@@ -467,5 +493,75 @@ impl AlgorithmSpec {
                 .build(settings, &self.learner_config.optimizer, progress);
         let ppo = PPO { lm, hooks, params };
         Ok(ppo)
+    }
+
+    pub(super) fn a2c_algorithm<LM: OnPolicyLearner>(
+        &self,
+        lm: LM,
+        progress: SharedTrainingProgress,
+        log_progress: bool,
+    ) -> A2C<LM, LearningHook<A2CSettings>> {
+        let params = A2CParams {
+            gamma: self.on_policy_params.gamma,
+            lambda: self.on_policy_params.lambda,
+            sample_size: self.on_policy_params.sample_size.get(),
+        };
+        let settings = A2CSettings {
+            reporter: RolloutReporter::new(None, log_progress, progress.borrow().n_envs()),
+        };
+        let hooks =
+            self.learning_hook_config
+                .build(settings, &self.learner_config.optimizer, progress);
+        A2C { lm, hooks, params }
+    }
+}
+impl AlgorithmSpec {
+    pub(super) fn ppo_settings_mut(&mut self) -> &mut PPOConfig {
+        match &mut self.agent_config {
+            AgentConfig::PPO(config) => config,
+            AgentConfig::A2C => unreachable!("PPO builder always holds PPO settings"),
+        }
+    }
+
+    pub(super) fn fresh(agent_config: AgentConfig) -> Self {
+        let network = NetworkConfig::Mlp(r2l_core::networks::MlpConfig {
+            hidden_layers: vec![64, 64],
+            activation: Default::default(),
+        });
+        Self {
+            agent_config,
+            backend: BackendConfig::Candle(CandleDeviceConfig::Cpu),
+            seed: None,
+            on_policy_learning_limit: OnPolicyLearningLimit::RolloutBound {
+                total_rollouts: NonZeroUsize::new(50).unwrap(),
+            },
+            sampler_rollout_mode: SamplerRolloutMode::StepBound {
+                n_steps: NonZeroUsize::new(1024).unwrap(),
+            },
+            sampler_execution_mode: SamplerExecutionMode::MultiThreaded,
+            on_policy_params: OnPolicyParams {
+                gamma: 0.98,
+                lambda: 0.8,
+                sample_size: NonZeroUsize::new(64).unwrap(),
+            },
+            learner_config: LearnerConfig {
+                policy_config: PolicyBuilder {
+                    network: network.clone(),
+                    log_std_init: 0.0,
+                    sde: SdeConfig::Disabled,
+                },
+                value_network: network,
+                optimizer: OptimizerConfig::Joint(AdamWConfig::default()),
+            },
+            learning_hook_config: LearningHookConfig {
+                normalize_advantage: true,
+                entropy_coeff: 0.0,
+                vf_coeff: 1.0,
+            },
+            obs_normalizer_config: NormalizerConfig::Disabled,
+            reward_normalizer_config: RewardNormalizerConfig::Disabled,
+            avg_reward_threshold: None,
+            evaluation_settings: None,
+        }
     }
 }

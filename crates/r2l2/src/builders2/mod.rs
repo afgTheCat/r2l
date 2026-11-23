@@ -4,19 +4,26 @@ pub mod training_specs;
 
 use std::num::NonZeroUsize;
 
-use r2l_agents::on_policy_algorithms::ppo::PPO;
 use r2l_core::{
     env::{Env, EnvBuilderType, EnvDescription},
     error::Error,
     models::ToSafetensors,
-    on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyRuntime},
+    on_policy::algorithm::{Agent, OnPolicyAlgorithm},
 };
-use r2l_distributions::learning_modules::candle_lm::PolicyValueLearner as CandlePolicyValueLearner;
-use training_specs::AlgorithmSpec;
+use r2l_core::{models::ActivationFunction, networks::NetworkConfig};
+#[cfg(feature = "gym")]
+use r2l_gym::{GymEnv, GymEnvBuilder};
+use resources::ArtifactSettings;
+pub use training_specs::AlgorithmSpec;
+use training_specs::{AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerRolloutMode};
 
 use crate::{
-    LearningHook, OnPolicyTrainingHooks, PPOSettings, RolloutMode,
-    builders2::resources::{Resources, TrainingProgress, shared_progress_to_legacy},
+    BurnBackendConfig, CandleDeviceConfig, ClipRangeSchedule, EnvBuilder, GradientClippingConfig,
+    LearningRateSchedule, SamplerExecutionMode, TrainingArtifactsConfig, TrainingLimit,
+};
+use crate::{
+    OnPolicyTrainingHooks, RolloutMode,
+    builders2::resources::Resources,
     hooks::on_policy::{
         Artifacts,
         commands::OnPolicyCommandHandler,
@@ -28,16 +35,22 @@ use crate::{
     sampler::RolloutSampler,
 };
 
-struct CandlePPO;
-struct BurnPPO;
-struct CandleA2C;
-struct BurnA2C;
+/// Algorithm and backend selection.
+pub struct CandlePPO;
+/// Algorithm and backend selection.
+pub struct BurnPPO;
+/// Algorithm and backend selection.
+pub struct CandleA2C;
+/// Algorithm and backend selection.
+pub struct BurnA2C;
 
-struct OnPolicyBuilder<E: Env + 'static, ALG> {
+/// Builds the on-policy run selected by its marker.
+#[must_use]
+pub struct OnPolicyBuilder<E: Env + 'static, ALG> {
     spec: AlgorithmSpec,
     env_builder: EnvBuilderType<E>,
     resources: Resources,
-    algorithm: ALG,
+    _algorithm: ALG,
 }
 
 impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
@@ -52,7 +65,10 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         if artifact_settings.save_best_policy {
             let policy_builder = self.spec.learner_config.policy_config.to_legacy();
             let backend = self.spec.backend.to_legacy();
-            let description = description.convert();
+            let description = EnvDescription::new(
+                description.observation_space.convert()?,
+                description.action_space.convert()?,
+            );
             let config = InferenceConfig {
                 policy_builder,
                 description,
@@ -120,12 +136,19 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         Ok(training_hooks)
     }
 
-    fn training_progress(&self) -> crate::builders2::resources::SharedTrainingProgress {
-        let n_envs = self.env_builder.num_envs();
-        TrainingProgress::shared(
-            self.spec.on_policy_learning_limit,
-            self.spec.sampler_rollout_mode.clone(),
-            NonZeroUsize::new(n_envs).unwrap(),
+    fn training_progress(&self) -> crate::SharedTrainingProgress {
+        let limit = match self.spec.on_policy_learning_limit {
+            OnPolicyLearningLimit::RolloutBound { total_rollouts } => {
+                TrainingLimit::RolloutBound { total_rollouts }
+            }
+            OnPolicyLearningLimit::TotalStepBound { total_steps } => {
+                TrainingLimit::TotalStepBound { total_steps }
+            }
+        };
+        crate::TrainingProgress::shared(
+            limit,
+            self.spec.sampler_rollout_mode.to_legacy_mode(),
+            NonZeroUsize::new(self.env_builder.num_envs()).unwrap(),
         )
     }
 
@@ -153,31 +176,744 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
     }
 }
 
-impl<E: Env + 'static> OnPolicyBuilder<E, CandlePPO> {
-    fn build(
-        self,
-    ) -> Result<BuiltAlgorithm<E, PPO<CandlePolicyValueLearner, LearningHook<PPOSettings>>>, Error>
-    {
+pub struct BuiltAlgorithm<E: Env + 'static, A: Agent<Actor: ToSafetensors>> {
+    spec: AlgorithmSpec,
+    algorithm: OnPolicyAlgorithm<A, RolloutSampler<E>, OnPolicyTrainingHooks<E>>,
+}
+
+impl<E: Env, A: Agent<Actor: ToSafetensors>> BuiltAlgorithm<E, A> {
+    /// Original specification of this run.
+    pub fn spec(&self) -> &AlgorithmSpec {
+        &self.spec
+    }
+    /// Runs the algorithm until training stops.
+    pub fn train(&mut self) -> Result<(), Error> {
+        self.algorithm.train()
+    }
+}
+
+/// PPO builder, initially using Candle on CPU.
+pub type PPOBuilder<E> = OnPolicyBuilder<E, CandlePPO>;
+/// A2C builder, initially using Candle on CPU.
+pub type A2CBuilder<E> = OnPolicyBuilder<E, CandleA2C>;
+
+impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
+    /// Enables the evaluation, training-timing, and inference artifacts selected by `config`.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - The artifact output directory and the artifacts to produce, or `None`
+    ///   to clear the artifact configuration.
+    pub fn with_training_artifacts(
+        mut self,
+        config: impl Into<Option<TrainingArtifactsConfig>>,
+    ) -> Self {
+        let config = config.into();
+        self.spec.evaluation_settings =
+            config.as_ref().map(|c| training_specs::EvaluationSettings {
+                rollouts_per_evaluation: c.evaluation_settings.rollouts_per_evaluation,
+                episodes_per_evaluation: c.evaluation_settings.episodes_per_evaluation,
+                evaluation_execution_mode: c.evaluation_settings.evaluation_execution_mode,
+            });
+        self.resources.artifacts_settings = config.map(|c| ArtifactSettings {
+            output_dir: c.output_dir,
+            write_evaluations: c.evaluation_results,
+            write_timings: c.training_timings,
+            save_best_policy: c.inference_artifacts,
+        });
+        self
+    }
+
+    /// Sets the schedule that determines when training stops.
+    ///
+    /// # Arguments
+    ///
+    /// * `training_limit` - The rollout or sampled-step limit for the training run.
+    pub fn with_training_limit(mut self, training_limit: TrainingLimit) -> Self {
+        self.spec.on_policy_learning_limit = match training_limit {
+            TrainingLimit::RolloutBound { total_rollouts } => {
+                OnPolicyLearningLimit::RolloutBound { total_rollouts }
+            }
+            TrainingLimit::TotalStepBound { total_steps } => {
+                OnPolicyLearningLimit::TotalStepBound { total_steps }
+            }
+        };
+        self
+    }
+
+    /// Stops training when an evaluation's average episode reward reaches the threshold.
+    ///
+    /// Enabling this condition also enables evaluation without requiring training artifacts.
+    /// By default, evaluation uses modal actions for five episodes per environment after every
+    /// training rollout. If training artifacts are configured, their evaluation settings apply.
+    /// The configured training limit still applies when the threshold has not been reached.
+    ///
+    /// # Arguments
+    ///
+    /// * `avg_reward_threshold` - Stop when the mean episode reward is at least this value, or
+    ///   `None` to disable reward-based stopping. Evaluation uses unnormalized environment rewards.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a supplied threshold is not finite.
+    pub fn with_avg_reward_threshold(mut self, avg_reward_threshold: Option<f32>) -> Self {
+        assert!(
+            avg_reward_threshold.is_none_or(f32::is_finite),
+            "average reward threshold must be finite"
+        );
+        self.spec.avg_reward_threshold = avg_reward_threshold;
+        self
+    }
+
+    /// Sets the learning-rate schedule applied as training progresses.
+    ///
+    /// Defaults to `Constant(3e-4)`. Updates every optimizer configuration, including
+    /// both policy and value configurations in split mode.
+    ///
+    /// # Arguments
+    ///
+    /// * `learning_rate_schedule` - Schedule applied to every optimizer before learning.
+    pub fn with_learning_rate_schedule(
+        mut self,
+        learning_rate_schedule: LearningRateSchedule,
+    ) -> Self {
+        self.spec.learner_config.optimizer.for_each_mut(|config| {
+            config.learning_rate = learning_rate_schedule;
+        });
+        self
+    }
+
+    /// Sets the random seed used when the algorithm is built.
+    ///
+    /// # Arguments
+    ///
+    /// * `seed` - Seed used to initialize the random number generators, or `None` to
+    ///   clear the configured seed.
+    pub fn with_seed(mut self, seed: Option<u64>) -> Self {
+        self.spec.seed = seed;
+        self
+    }
+
+    /// Selects single-threaded or multi-threaded environment execution.
+    ///
+    /// # Arguments
+    ///
+    /// * `execution_mode` - How sampler environment workers should be executed.
+    pub fn with_execution_mode(mut self, execution_mode: SamplerExecutionMode) -> Self {
+        self.spec.sampler_execution_mode = execution_mode;
+        self
+    }
+
+    /// Selects the policy architecture. CNN construction currently requires Burn.
+    /// CNNs reshape flat observations using the environment's `[channels, height, width]` shape.
+    ///
+    /// # Arguments
+    ///
+    /// * `network` - Hidden architecture; observation shape and action-space outputs are inferred.
+    pub fn with_policy_network(mut self, network: NetworkConfig) -> Self {
+        self.spec.learner_config.policy_config.network = network;
+        self
+    }
+
+    /// Selects the value architecture independently of the policy. CNNs currently require Burn.
+    /// CNNs reshape flat observations using the environment's `[channels, height, width]` shape.
+    ///
+    /// # Arguments
+    ///
+    /// * `network` - Hidden architecture; observation shape is inferred and output width is one.
+    pub fn with_value_network(mut self, network: NetworkConfig) -> Self {
+        self.spec.learner_config.value_network = network;
+        self
+    }
+
+    /// Sets the hidden-layer widths of the policy network.
+    ///
+    /// # Arguments
+    ///
+    /// * `policy_hidden_layers` - Dense hidden-layer widths, including the dense layers after a CNN.
+    pub fn with_policy_hidden_layers(mut self, policy_hidden_layers: Vec<usize>) -> Self {
+        self.spec
+            .learner_config
+            .policy_config
+            .network
+            .mlp_config_mut()
+            .hidden_layers = policy_hidden_layers;
+        self
+    }
+
+    /// Sets dense hidden-layer activation for both networks, preserving explicit CNN activations.
+    ///
+    /// # Arguments
+    ///
+    /// * `activation_function` - Activation function applied by hidden layers.
+    pub fn with_activation_function(mut self, activation_function: ActivationFunction) -> Self {
+        self.spec
+            .learner_config
+            .policy_config
+            .network
+            .mlp_config_mut()
+            .activation = activation_function;
+        self.spec
+            .learner_config
+            .value_network
+            .mlp_config_mut()
+            .activation = activation_function;
+        self
+    }
+
+    /// Sets the initial log standard deviation for continuous-action policies.
+    ///
+    /// # Arguments
+    ///
+    /// * `log_std_init` - Initial logarithm of the action distribution's standard deviation.
+    pub fn with_log_std_init(mut self, log_std_init: f32) -> Self {
+        self.spec.learner_config.policy_config.log_std_init = log_std_init;
+        self
+    }
+
+    /// Configures generalized state-dependent exploration for continuous Box actions.
+    ///
+    /// Each environment gets independent noise at each rollout boundary. Evaluation
+    /// uses the policy mean. With gSDE, `log_std_init` initializes the noise weights
+    /// for each hidden feature and action, rather than the action's marginal scale.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Enables or disables gSDE and controls noise refreshes within a rollout.
+    pub fn with_sde(mut self, config: crate::SdeConfig) -> Self {
+        self.spec.learner_config.policy_config.sde = config;
+        self
+    }
+
+    /// Sets every optimizer's learning rate and selects a constant schedule.
+    ///
+    /// # Arguments
+    ///
+    /// * `learning_rate` - Constant learning rate applied to every optimizer.
+    pub fn with_learning_rate(self, learning_rate: f64) -> Self {
+        self.with_learning_rate_schedule(LearningRateSchedule::Constant(learning_rate))
+    }
+
+    /// Sets the Adam first-moment decay for every optimizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `beta1` - First-moment exponential decay coefficient.
+    pub fn with_beta1(mut self, beta1: f64) -> Self {
+        self.spec
+            .learner_config
+            .optimizer
+            .for_each_mut(|config| config.beta1 = beta1);
+        self
+    }
+
+    /// Sets the Adam second-moment decay for every optimizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `beta2` - Second-moment exponential decay coefficient.
+    pub fn with_beta2(mut self, beta2: f64) -> Self {
+        self.spec
+            .learner_config
+            .optimizer
+            .for_each_mut(|config| config.beta2 = beta2);
+        self
+    }
+
+    /// Sets the Adam numerical-stability term for every optimizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `epsilon` - Small value added to the optimizer denominator for numerical stability.
+    pub fn with_epsilon(mut self, epsilon: f64) -> Self {
+        self.spec
+            .learner_config
+            .optimizer
+            .for_each_mut(|config| config.eps = epsilon);
+        self
+    }
+
+    /// Sets the decoupled weight decay for every Adam optimizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `weight_decay` - Decoupled weight-decay coefficient.
+    pub fn with_weight_decay(mut self, weight_decay: f64) -> Self {
+        self.spec
+            .learner_config
+            .optimizer
+            .for_each_mut(|config| config.weight_decay = weight_decay);
+        self
+    }
+
+    /// Replaces the complete optimizer configuration.
+    ///
+    /// Later optimizer setters update this configuration. In split mode, shared
+    /// setters update both optimizers; use `OptimizerConfig::Split` for independent settings.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Joint or split Adam optimizers, including schedules and gradient clipping.
+    pub fn with_optimizer(mut self, config: crate::OptimizerConfig) -> Self {
+        self.spec.learner_config.optimizer = match config {
+            crate::OptimizerConfig::Joint(c) => training_specs::OptimizerConfig::Joint(c),
+            crate::OptimizerConfig::Split { policy, value } => {
+                training_specs::OptimizerConfig::Split { policy, value }
+            }
+        };
+        self
+    }
+
+    /// Sets the hidden-layer widths of the value network.
+    ///
+    /// # Arguments
+    ///
+    /// * `value_hidden_layers` - Dense hidden-layer widths, including the dense layers after a CNN.
+    pub fn with_value_hidden_layers(mut self, value_hidden_layers: Vec<usize>) -> Self {
+        self.spec
+            .learner_config
+            .value_network
+            .mlp_config_mut()
+            .hidden_layers = value_hidden_layers;
+        self
+    }
+
+    /// Enables or disables advantage normalization before learning.
+    ///
+    /// # Arguments
+    ///
+    /// * `normalize_advantage` - Whether to normalize advantages before optimizer updates.
+    pub fn with_normalize_advantage(mut self, normalize_advantage: bool) -> Self {
+        self.spec.learning_hook_config.normalize_advantage = normalize_advantage;
+        self
+    }
+
+    /// Sets the entropy term coefficient in the training loss.
+    ///
+    /// # Arguments
+    ///
+    /// * `entropy_coeff` - Multiplier applied to the entropy term.
+    pub fn with_entropy_coefficient(mut self, entropy_coeff: f32) -> Self {
+        self.spec.learning_hook_config.entropy_coeff = entropy_coeff;
+        self
+    }
+
+    /// Sets the value-function loss coefficient, which defaults to `1.0`.
+    ///
+    /// # Arguments
+    ///
+    /// * `vf_coeff` - Value-loss multiplier; `1.0` uses the unscaled loss.
+    pub fn with_value_loss_coefficient(mut self, vf_coeff: f32) -> Self {
+        self.spec.learning_hook_config.vf_coeff = vf_coeff;
+        self
+    }
+
+    /// Sets gradient clipping for every optimizer.
+    ///
+    /// Clipping is configured at build time and applied to gradients during updates.
+    /// In split mode, both optimizers receive this setting and clip independently.
+    /// The default is [`GradientClippingConfig::Disabled`].
+    ///
+    /// # Arguments
+    ///
+    /// * `gradient_clipping` - Clipping mode; `Disabled` clears the optimizer's clipping.
+    pub fn with_gradient_clipping(mut self, gradient_clipping: GradientClippingConfig) -> Self {
+        self.spec.learner_config.optimizer.for_each_mut(|config| {
+            config.gradient_clipping = gradient_clipping;
+        });
+        self
+    }
+
+    /// Enables or disables progress output from the learning hook.
+    ///
+    /// # Arguments
+    ///
+    /// * `log_progress` - Whether to print training progress.
+    pub fn with_log_progress(mut self, log_progress: bool) -> Self {
+        self.resources.log_progress = log_progress;
+        self
+    }
+
+    /// Sets the reward discount factor.
+    ///
+    /// # Arguments
+    ///
+    /// * `gamma` - Discount factor used to compute returns.
+    pub fn with_gamma(mut self, gamma: f32) -> Self {
+        self.spec.on_policy_params.gamma = gamma;
+        self
+    }
+
+    /// Sets the generalized advantage-estimation lambda.
+    ///
+    /// # Arguments
+    ///
+    /// * `lambda` - Bias-variance tradeoff used by generalized advantage estimation.
+    pub fn with_lambda(mut self, lambda: f32) -> Self {
+        self.spec.on_policy_params.lambda = lambda;
+        self
+    }
+
+    /// Sets the minibatch size used by learning updates.
+    ///
+    /// # Arguments
+    ///
+    /// * `sample_size` - Maximum number of transitions in each learning minibatch.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sample_size` is zero.
+    pub fn with_sample_size(mut self, sample_size: usize) -> Self {
+        let sample_size =
+            NonZeroUsize::new(sample_size).expect("sample size must be greater than zero");
+        self.spec.on_policy_params.sample_size = sample_size;
+        self
+    }
+
+    /// Sets the number of steps collected per environment and rollout.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollout_steps` - Number of steps collected from each environment per rollout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rollout_steps` is zero.
+    pub fn with_rollout_steps(mut self, rollout_steps: usize) -> Self {
+        self.spec.sampler_rollout_mode = SamplerRolloutMode::StepBound {
+            n_steps: NonZeroUsize::new(rollout_steps)
+                .expect("rollout steps must be greater than zero"),
+        };
+        self
+    }
+
+    /// Configures reward normalization using discounted returns and clipping.
+    /// Works with both step-bound and episode-bound collection.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Whether to normalize rewards, with the discount factor and clipping limit
+    ///   used when enabled.
+    pub fn with_reward_normalizer(
+        mut self,
+        config: crate::normalizer::RewardNormalizerConfig,
+    ) -> Self {
+        self.spec.reward_normalizer_config = match config {
+            crate::normalizer::RewardNormalizerConfig::Disabled => {
+                training_specs::RewardNormalizerConfig::Disabled
+            }
+            crate::normalizer::RewardNormalizerConfig::Enabled { gamma, clip_reward } => {
+                training_specs::RewardNormalizerConfig::Enabled { gamma, clip_reward }
+            }
+        };
+        self
+    }
+
+    /// Configures observation normalization and selects the collection strategy.
+    ///
+    /// Enabled normalization can optionally clip the normalized values. Disabled
+    /// normalization selects direct collection without a normalizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Whether to normalize observations and the optional absolute clipping limit.
+    pub fn with_observation_normalizer(
+        mut self,
+        config: crate::normalizer::NormalizerConfig,
+    ) -> Self {
+        self.spec.obs_normalizer_config = match config {
+            crate::normalizer::NormalizerConfig::Disabled => {
+                training_specs::NormalizerConfig::Disabled
+            }
+            crate::normalizer::NormalizerConfig::Enabled { clip } => {
+                training_specs::NormalizerConfig::Enabled { clip }
+            }
+        };
+        self
+    }
+
+    /// Collects complete episodes per environment, retaining observation and reward normalization.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollout_episodes` - Number of completed episodes collected from each environment per
+    ///   rollout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rollout_episodes` is zero.
+    pub fn with_rollout_episodes(mut self, rollout_episodes: usize) -> Self {
+        self.spec.sampler_rollout_mode = SamplerRolloutMode::EpisodeBound {
+            n_episodes: NonZeroUsize::new(rollout_episodes)
+                .expect("rollout episodes must be greater than zero"),
+        };
+        self
+    }
+
+    fn select_backend<Next>(
+        mut self,
+        backend: BackendConfig,
+        marker: Next,
+    ) -> OnPolicyBuilder<E, Next> {
+        self.spec.backend = backend;
+        OnPolicyBuilder {
+            spec: self.spec,
+            env_builder: self.env_builder,
+            resources: self.resources,
+            _algorithm: marker,
+        }
+    }
+}
+impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
+    /// Creates a PPO builder with homogeneous environments.
+    pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
+        Ok(Self {
+            spec: AlgorithmSpec::fresh(AgentConfig::PPO(training_specs::PPOConfig {
+                total_epochs: NonZeroUsize::new(10).unwrap(),
+                clip_range_schedule: ClipRangeSchedule::Constant(0.2),
+                target_kl: None,
+            })),
+            env_builder: EnvBuilderType::homogeneous(env_builder, num_envs)?,
+            resources: Resources {
+                artifacts_settings: None,
+                log_progress: true,
+            },
+            _algorithm: CandlePPO,
+        })
+    }
+    /// Selects the Candle device, preserving the algorithm configuration.
+    pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandlePPO> {
+        self.select_backend(BackendConfig::Candle(device), CandlePPO)
+    }
+    /// Selects Burn, preserving the algorithm configuration.
+    pub fn with_burn(self) -> OnPolicyBuilder<E, BurnPPO> {
+        self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnPPO)
+    }
+    /// Sets the maximum PPO epochs performed for each rollout.
+    ///
+    /// # Arguments
+    ///
+    /// * `total_epochs` - Maximum optimization epochs performed over each rollout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `total_epochs` is zero.
+    pub fn with_total_epochs(mut self, total_epochs: usize) -> Self {
+        self.spec.ppo_settings_mut().total_epochs =
+            NonZeroUsize::new(total_epochs).expect("total epochs must be greater than zero");
+        self
+    }
+
+    /// Sets the optional KL-divergence threshold for stopping PPO epochs early.
+    ///
+    /// # Arguments
+    ///
+    /// * `target_kl` - KL-divergence threshold, or `None` to disable early stopping.
+    pub fn with_target_kl(mut self, target_kl: Option<f32>) -> Self {
+        self.spec.ppo_settings_mut().target_kl = target_kl;
+        self
+    }
+
+    /// Sets the PPO policy-ratio clipping range.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_range` - Maximum allowed deviation of the policy ratio from `1.0`.
+    pub fn with_clip_range(self, clip_range: f32) -> Self {
+        self.with_clip_range_schedule(ClipRangeSchedule::Constant(clip_range))
+    }
+
+    /// Sets the PPO policy-ratio clipping schedule.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_range_schedule` - Schedule applied to the clipping range as training progresses.
+    pub fn with_clip_range_schedule(mut self, clip_range_schedule: ClipRangeSchedule) -> Self {
+        self.spec.ppo_settings_mut().clip_range_schedule = clip_range_schedule;
+        self
+    }
+    /// Builds the configured Candle PPO training run.
+    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::PPOCandle>, Error> {
         let progress = self.training_progress();
-        let progress = shared_progress_to_legacy(progress);
         let description = self.env_builder.env_description()?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
         let learner = self.spec.try_candle_learner(&description)?;
-        let log_progress = self.resources.log_progress;
-        let agent = self.spec.ppo_algorithm(learner, progress, log_progress)?;
-        let algorithm = OnPolicyAlgorithm {
-            runtime: OnPolicyRuntime { agent, sampler },
-            hooks,
-        };
+        let agent = self
+            .spec
+            .ppo_algorithm(learner, progress, self.resources.log_progress)?;
         Ok(BuiltAlgorithm {
             spec: self.spec,
-            algorithm,
+            algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
         })
     }
 }
+impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
+    /// Selects the Candle device, preserving the algorithm configuration.
+    pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandlePPO> {
+        self.select_backend(BackendConfig::Candle(device), CandlePPO)
+    }
+    /// Selects Burn, preserving the algorithm configuration.
+    pub fn with_burn(self) -> OnPolicyBuilder<E, BurnPPO> {
+        self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnPPO)
+    }
+    /// Sets the maximum PPO epochs performed for each rollout.
+    ///
+    /// # Arguments
+    ///
+    /// * `total_epochs` - Maximum optimization epochs performed over each rollout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `total_epochs` is zero.
+    pub fn with_total_epochs(mut self, total_epochs: usize) -> Self {
+        self.spec.ppo_settings_mut().total_epochs =
+            NonZeroUsize::new(total_epochs).expect("total epochs must be greater than zero");
+        self
+    }
 
-pub struct BuiltAlgorithm<E: Env + 'static, A: Agent<Actor: ToSafetensors>> {
-    spec: AlgorithmSpec,
-    algorithm: OnPolicyAlgorithm<A, RolloutSampler<E>, OnPolicyTrainingHooks<E>>,
+    /// Sets the optional KL-divergence threshold for stopping PPO epochs early.
+    ///
+    /// # Arguments
+    ///
+    /// * `target_kl` - KL-divergence threshold, or `None` to disable early stopping.
+    pub fn with_target_kl(mut self, target_kl: Option<f32>) -> Self {
+        self.spec.ppo_settings_mut().target_kl = target_kl;
+        self
+    }
+
+    /// Sets the PPO policy-ratio clipping range.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_range` - Maximum allowed deviation of the policy ratio from `1.0`.
+    pub fn with_clip_range(self, clip_range: f32) -> Self {
+        self.with_clip_range_schedule(ClipRangeSchedule::Constant(clip_range))
+    }
+
+    /// Sets the PPO policy-ratio clipping schedule.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_range_schedule` - Schedule applied to the clipping range as training progresses.
+    pub fn with_clip_range_schedule(mut self, clip_range_schedule: ClipRangeSchedule) -> Self {
+        self.spec.ppo_settings_mut().clip_range_schedule = clip_range_schedule;
+        self
+    }
+    /// Builds the configured Burn PPO training run.
+    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::PPOBurn>, Error> {
+        let progress = self.training_progress();
+        let description = self.env_builder.env_description()?;
+        let (sampler, hooks) =
+            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let learner = self.spec.try_burn_learner(&description)?;
+        let agent = self
+            .spec
+            .ppo_algorithm(learner, progress, self.resources.log_progress)?;
+        Ok(BuiltAlgorithm {
+            spec: self.spec,
+            algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
+        })
+    }
+}
+impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
+    /// Creates a A2C builder with homogeneous environments.
+    pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
+        Ok(Self {
+            spec: AlgorithmSpec::fresh(AgentConfig::A2C),
+            env_builder: EnvBuilderType::homogeneous(env_builder, num_envs)?,
+            resources: Resources {
+                artifacts_settings: None,
+                log_progress: true,
+            },
+            _algorithm: CandleA2C,
+        })
+    }
+    /// Selects the Candle device, preserving the algorithm configuration.
+    pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandleA2C> {
+        self.select_backend(BackendConfig::Candle(device), CandleA2C)
+    }
+    /// Selects Burn, preserving the algorithm configuration.
+    pub fn with_burn(self) -> OnPolicyBuilder<E, BurnA2C> {
+        self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnA2C)
+    }
+    /// Builds the configured Candle A2C training run.
+    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::A2CCandle>, Error> {
+        let progress = self.training_progress();
+        let description = self.env_builder.env_description()?;
+        let (sampler, hooks) =
+            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let learner = self.spec.try_candle_learner(&description)?;
+        let agent = self
+            .spec
+            .a2c_algorithm(learner, progress, self.resources.log_progress);
+        Ok(BuiltAlgorithm {
+            spec: self.spec,
+            algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
+        })
+    }
+}
+impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
+    /// Selects the Candle device, preserving the algorithm configuration.
+    pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandleA2C> {
+        self.select_backend(BackendConfig::Candle(device), CandleA2C)
+    }
+    /// Selects Burn, preserving the algorithm configuration.
+    pub fn with_burn(self) -> OnPolicyBuilder<E, BurnA2C> {
+        self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnA2C)
+    }
+    /// Builds the configured Burn A2C training run.
+    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::A2CBurn>, Error> {
+        let progress = self.training_progress();
+        let description = self.env_builder.env_description()?;
+        let (sampler, hooks) =
+            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let learner = self.spec.try_burn_learner(&description)?;
+        let agent = self
+            .spec
+            .a2c_algorithm(learner, progress, self.resources.log_progress);
+        Ok(BuiltAlgorithm {
+            spec: self.spec,
+            algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
+        })
+    }
+}
+#[cfg(feature = "gym")]
+impl PPOBuilder<GymEnv> {
+    /// Creates a PPO builder for a Gymnasium environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - The Gymnasium environment name or configured [`GymEnvBuilder`] used to
+    ///   create each environment instance.
+    /// * `num_envs` - The number of independent environment instances used to collect rollouts.
+    ///   Each environment collects the configured number of rollout steps, so the default 1,024
+    ///   steps with four environments produces 4,096 transitions per rollout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `num_envs` is zero.
+    pub fn gym<EB: Into<GymEnvBuilder>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
+        Self::new(env_builder.into(), num_envs)
+    }
+}
+
+#[cfg(feature = "gym")]
+impl A2CBuilder<GymEnv> {
+    /// Creates an A2C builder for a Gymnasium environment.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - The Gymnasium environment name or configured [`GymEnvBuilder`] used to
+    ///   create each environment instance.
+    /// * `num_envs` - The number of independent environment instances used to collect rollouts.
+    ///   Each environment collects the configured number of rollout steps, so the default 1,024
+    ///   steps with four environments produces 4,096 transitions per rollout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `num_envs` is zero.
+    pub fn gym<EB: Into<GymEnvBuilder>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
+        Self::new(env_builder.into(), num_envs)
+    }
 }
