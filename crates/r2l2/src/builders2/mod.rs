@@ -19,7 +19,8 @@ use training_specs::{AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerR
 
 use crate::{
     BurnBackendConfig, CandleDeviceConfig, ClipRangeSchedule, EnvBuilder, GradientClippingConfig,
-    LearningRateSchedule, SamplerExecutionMode, TrainingArtifactsConfig, TrainingLimit,
+    LearningRateSchedule, OnPolicyControlEndpoint, SamplerExecutionMode, TrainingArtifactsConfig,
+    TrainingLimit, builders2::resources::RolloutReporter,
 };
 use crate::{
     OnPolicyTrainingHooks, RolloutMode,
@@ -112,6 +113,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         progress: crate::hooks::progress::SharedTrainingProgress,
         obs_normalizer: Option<ObsNormalizer>,
         description: &EnvDescription<E::Tensor>,
+        on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
         let obesrvation_mode = obs_normalizer
             .as_ref()
@@ -124,7 +126,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
             TimingRecorder::disabled()
         };
         let evaluator = self.build_evaluator(&artifacts, obs_normalizer, progress.clone())?;
-        let command_handler = OnPolicyCommandHandler::new(None);
+        let command_handler = OnPolicyCommandHandler::new(on_policy_control_endpoint);
         let training_hooks = OnPolicyTrainingHooks::new(
             progress,
             evaluator,
@@ -153,7 +155,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
     }
 
     fn build_sampler_and_training_hooks(
-        &self,
+        &mut self,
         description: &EnvDescription<E::Tensor>,
         progress: crate::hooks::progress::SharedTrainingProgress,
     ) -> Result<(RolloutSampler<E>, OnPolicyTrainingHooks<E>), Error> {
@@ -171,7 +173,13 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
             obs_normalizer.clone(),
             reward_normalizer,
         )?;
-        let training_hooks = self.training_hooks(progress, obs_normalizer, description)?;
+        let on_policy_control_endpoint = self.resources.on_policy_control_endpoint();
+        let training_hooks = self.training_hooks(
+            progress,
+            obs_normalizer,
+            description,
+            on_policy_control_endpoint,
+        )?;
         Ok((sampler, training_hooks))
     }
 }
@@ -194,6 +202,7 @@ impl<E: Env, A: Agent<Actor: ToSafetensors>> BuiltAlgorithm<E, A> {
 
 /// PPO builder, initially using Candle on CPU.
 pub type PPOBuilder<E> = OnPolicyBuilder<E, CandlePPO>;
+
 /// A2C builder, initially using Candle on CPU.
 pub type A2CBuilder<E> = OnPolicyBuilder<E, CandleA2C>;
 
@@ -664,6 +673,7 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
         }
     }
 }
+
 impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
     /// Creates a PPO builder with homogeneous environments.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
@@ -675,20 +685,25 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
             })),
             env_builder: EnvBuilderType::homogeneous(env_builder, num_envs)?,
             resources: Resources {
+                rollout_reporter: RolloutReporter::PPO(None),
                 artifacts_settings: None,
                 log_progress: true,
+                on_policy_control_endpoint: None,
             },
             _algorithm: CandlePPO,
         })
     }
+
     /// Selects the Candle device, preserving the algorithm configuration.
     pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandlePPO> {
         self.select_backend(BackendConfig::Candle(device), CandlePPO)
     }
+
     /// Selects Burn, preserving the algorithm configuration.
     pub fn with_burn(self) -> OnPolicyBuilder<E, BurnPPO> {
         self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnPPO)
     }
+
     /// Sets the maximum PPO epochs performed for each rollout.
     ///
     /// # Arguments
@@ -732,31 +747,37 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
         self.spec.ppo_settings_mut().clip_range_schedule = clip_range_schedule;
         self
     }
+
     /// Builds the configured Candle PPO training run.
-    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::PPOCandle>, Error> {
+    pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
         let learner = self.spec.try_candle_learner(&description)?;
+        let log_progress = self.resources.log_progress;
+        let rollout_sender = self.resources.ppo_rollout_sender()?;
         let agent = self
             .spec
-            .ppo_algorithm(learner, progress, self.resources.log_progress)?;
+            .ppo_algorithm(learner, progress, log_progress, rollout_sender)?;
         Ok(BuiltAlgorithm {
             spec: self.spec,
             algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
         })
     }
 }
+
 impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     /// Selects the Candle device, preserving the algorithm configuration.
     pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandlePPO> {
         self.select_backend(BackendConfig::Candle(device), CandlePPO)
     }
+
     /// Selects Burn, preserving the algorithm configuration.
     pub fn with_burn(self) -> OnPolicyBuilder<E, BurnPPO> {
         self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnPPO)
     }
+
     /// Sets the maximum PPO epochs performed for each rollout.
     ///
     /// # Arguments
@@ -800,22 +821,26 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
         self.spec.ppo_settings_mut().clip_range_schedule = clip_range_schedule;
         self
     }
+
     /// Builds the configured Burn PPO training run.
-    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::PPOBurn>, Error> {
+    pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
         let learner = self.spec.try_burn_learner(&description)?;
+        let log_progress = self.resources.log_progress;
+        let rollout_sender = self.resources.ppo_rollout_sender()?;
         let agent = self
             .spec
-            .ppo_algorithm(learner, progress, self.resources.log_progress)?;
+            .ppo_algorithm(learner, progress, log_progress, rollout_sender)?;
         Ok(BuiltAlgorithm {
             spec: self.spec,
             algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
         })
     }
 }
+
 impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
     /// Creates a A2C builder with homogeneous environments.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
@@ -823,61 +848,74 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
             spec: AlgorithmSpec::fresh(AgentConfig::A2C),
             env_builder: EnvBuilderType::homogeneous(env_builder, num_envs)?,
             resources: Resources {
+                rollout_reporter: RolloutReporter::A2C(None),
                 artifacts_settings: None,
                 log_progress: true,
+                on_policy_control_endpoint: None,
             },
             _algorithm: CandleA2C,
         })
     }
+
     /// Selects the Candle device, preserving the algorithm configuration.
     pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandleA2C> {
         self.select_backend(BackendConfig::Candle(device), CandleA2C)
     }
+
     /// Selects Burn, preserving the algorithm configuration.
     pub fn with_burn(self) -> OnPolicyBuilder<E, BurnA2C> {
         self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnA2C)
     }
+
     /// Builds the configured Candle A2C training run.
-    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::A2CCandle>, Error> {
+    pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
         let learner = self.spec.try_candle_learner(&description)?;
+        let log_progress = self.resources.log_progress;
+        let rollout_sender = self.resources.a2c_rollout_sender()?;
         let agent = self
             .spec
-            .a2c_algorithm(learner, progress, self.resources.log_progress);
+            .a2c_algorithm(learner, progress, log_progress, rollout_sender);
         Ok(BuiltAlgorithm {
             spec: self.spec,
             algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
         })
     }
 }
+
 impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
     /// Selects the Candle device, preserving the algorithm configuration.
     pub fn with_candle(self, device: CandleDeviceConfig) -> OnPolicyBuilder<E, CandleA2C> {
         self.select_backend(BackendConfig::Candle(device), CandleA2C)
     }
+
     /// Selects Burn, preserving the algorithm configuration.
     pub fn with_burn(self) -> OnPolicyBuilder<E, BurnA2C> {
         self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnA2C)
     }
+
     /// Builds the configured Burn A2C training run.
-    pub fn build(self) -> Result<BuiltAlgorithm<E, crate::A2CBurn>, Error> {
+    pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
         let learner = self.spec.try_burn_learner(&description)?;
+        let log_progress = self.resources.log_progress;
+        let rollout_sender = self.resources.a2c_rollout_sender()?;
         let agent = self
             .spec
-            .a2c_algorithm(learner, progress, self.resources.log_progress);
+            .a2c_algorithm(learner, progress, log_progress, rollout_sender);
         Ok(BuiltAlgorithm {
             spec: self.spec,
             algorithm: OnPolicyAlgorithm::new(agent, sampler, hooks),
         })
     }
 }
+
 #[cfg(feature = "gym")]
 impl PPOBuilder<GymEnv> {
     /// Creates a PPO builder for a Gymnasium environment.

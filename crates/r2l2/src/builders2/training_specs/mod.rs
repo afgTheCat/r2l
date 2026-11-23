@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::mpsc::Sender};
 
 use burn::tensor::Device as BurnDevice;
 use candle_core::{DType, Device as CandleDevice};
@@ -31,7 +31,7 @@ use r2l_distributions::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::A2CSettings;
+use crate::{A2CRolloutStats, A2CSettings, PPORolloutStats};
 use crate::{
     AdamWConfig, ClipRangeSchedule, LearningHook, LearningRateSchedule, PPOSettings, RolloutMode,
     SamplerExecutionMode, SharedTrainingProgress,
@@ -464,10 +464,11 @@ impl AlgorithmSpec {
     }
 
     pub fn ppo_algorithm<LM: OnPolicyLearner>(
-        &self,
+        &mut self,
         lm: LM,
         progress: SharedTrainingProgress,
         log_progress: bool,
+        reporter: Option<Sender<PPORolloutStats>>,
     ) -> Result<PPO<LM, LearningHook<PPOSettings>>, Error> {
         let AgentConfig::PPO(ppo_config) = &self.agent_config else {
             return Err(Error::invalid_parameter("agent", "PPO", "A2C"));
@@ -486,7 +487,7 @@ impl AlgorithmSpec {
                 target,
                 target_exceeded: false,
             }),
-            reporter: RolloutReporter::new(None, log_progress, progress.borrow().n_envs()),
+            reporter: RolloutReporter::new(reporter, log_progress, progress.borrow().n_envs()),
         };
         let hooks =
             self.learning_hook_config
@@ -496,10 +497,11 @@ impl AlgorithmSpec {
     }
 
     pub(super) fn a2c_algorithm<LM: OnPolicyLearner>(
-        &self,
+        &mut self,
         lm: LM,
         progress: SharedTrainingProgress,
         log_progress: bool,
+        reporter: Option<Sender<A2CRolloutStats>>,
     ) -> A2C<LM, LearningHook<A2CSettings>> {
         let params = A2CParams {
             gamma: self.on_policy_params.gamma,
@@ -507,7 +509,7 @@ impl AlgorithmSpec {
             sample_size: self.on_policy_params.sample_size.get(),
         };
         let settings = A2CSettings {
-            reporter: RolloutReporter::new(None, log_progress, progress.borrow().n_envs()),
+            reporter: RolloutReporter::new(reporter, log_progress, progress.borrow().n_envs()),
         };
         let hooks =
             self.learning_hook_config

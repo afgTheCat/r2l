@@ -1,8 +1,9 @@
-use std::{cell::RefCell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc, sync::mpsc::Sender};
 
 use r2l_core::error::Error;
 
 use crate::{
+    A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats,
     builders2::training_specs::{OnPolicyLearningLimit, SamplerRolloutMode},
     constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
     csv_artifact::CsvArtifact,
@@ -90,7 +91,34 @@ impl TrainingProgress {
     }
 }
 
+pub enum RolloutReporter {
+    PPO(Option<Sender<PPORolloutStats>>),
+    A2C(Option<Sender<A2CRolloutStats>>),
+}
+
 pub struct Resources {
     pub artifacts_settings: Option<ArtifactSettings>,
     pub log_progress: bool,
+    pub rollout_reporter: RolloutReporter,
+    pub on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,
+}
+
+impl Resources {
+    pub fn ppo_rollout_sender(self) -> Result<Option<Sender<PPORolloutStats>>, Error> {
+        match self.rollout_reporter {
+            RolloutReporter::PPO(ppo) => Ok(ppo),
+            _ => todo!(),
+        }
+    }
+
+    pub fn a2c_rollout_sender(self) -> Result<Option<Sender<A2CRolloutStats>>, Error> {
+        match self.rollout_reporter {
+            RolloutReporter::A2C(a2c) => Ok(a2c),
+            _ => todo!(),
+        }
+    }
+
+    pub fn on_policy_control_endpoint(&mut self) -> Option<OnPolicyControlEndpoint> {
+        self.on_policy_control_endpoint.take()
+    }
 }
