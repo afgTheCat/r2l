@@ -10,6 +10,7 @@ license = "MIT"
 resolver = "3"
 
 [dependencies]
+tempfile = "3"
 command_barrier = { path = "../../../command_barrier" }
 r2l-gym = { path = "../r2l-gym", version = "0.0.3", optional = true }
 r2l-core = { path = "../r2l-core", version = "0.0.3" }

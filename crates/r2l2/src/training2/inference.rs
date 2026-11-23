@@ -49,45 +49,43 @@ pub struct InferencePolicy<T: R2lTensor> {
 }
 
 impl<T: R2lTensor> InferencePolicy<T> {
-    fn from_artifacts(artifacts: TrainingArtifacts) -> Self {
-        let obs_normalizer = artifacts.best_policy.normalizer_snapshot.map(|n| {
-            n.into_normalizer()
-                .unwrap()
-                .with_mode(NormalizerMode::ReadOnly)
-        });
-        let actor_bytes = artifacts.best_policy.safetensor.clone();
-        let actor = match artifacts.spec.backend {
+    fn from_artifacts(artifacts: TrainingArtifacts) -> Result<Self, Error> {
+        let policy = artifacts.load_best_policy()?;
+        let obs_normalizer = policy
+            .normalizer_snapshot
+            .map(|n| n.into_normalizer())
+            .transpose()?
+            .map(|n| n.with_mode(NormalizerMode::ReadOnly));
+        let actor_bytes = policy.safetensor;
+        let actor = match artifacts.spec().backend {
             BackendConfig::Candle(device) => {
-                let device = device.build().unwrap();
+                let device = device.build()?;
                 let var_builder =
-                    VarBuilder::from_buffered_safetensors(actor_bytes, DType::F32, &device)
-                        .unwrap();
+                    VarBuilder::from_buffered_safetensors(actor_bytes, DType::F32, &device)?;
                 let actor = artifacts
-                    .spec
+                    .spec()
                     .learner_config
                     .policy_config
                     .to_legacy()
-                    .build_candle(&artifacts.description, &var_builder)
-                    .unwrap();
+                    .build_candle(artifacts.description(), &var_builder)?;
                 InferenceActor::Candle(ActorWrapper::new(actor))
             }
             BackendConfig::Burn(burn) => {
                 let actor = artifacts
-                    .spec
+                    .spec()
                     .learner_config
                     .policy_config
                     .to_legacy()
-                    .build_burn(&artifacts.description, &BurnDevice::flex())
-                    .unwrap()
+                    .build_burn(artifacts.description(), &BurnDevice::flex())?
                     .load_from_bytes(actor_bytes)
-                    .unwrap();
+                    .map_err(Error::wrap)?;
                 InferenceActor::Burn(Box::new(ActorWrapper::new(actor)))
             }
         };
-        Self {
+        Ok(Self {
             obs_normalizer,
             actor,
-        }
+        })
     }
 }
 
@@ -98,13 +96,13 @@ struct InferenceRunner<E: InferenceEnv> {
 }
 
 impl<E: Env> InferenceRunner<E> {
-    fn load_from_env(artifacts: TrainingArtifacts, mut env: E) -> Self {
-        let policy = InferencePolicy::from_artifacts(artifacts);
-        let initial_observation = env.reset(sample_u64()).unwrap();
-        Self {
+    fn load_from_env(artifacts: TrainingArtifacts, mut env: E) -> Result<Self, Error> {
+        let policy = InferencePolicy::from_artifacts(artifacts)?;
+        let initial_observation = env.reset(sample_u64())?;
+        Ok(Self {
             inference_env: env,
             policy,
             last_observation: initial_observation,
-        }
+        })
     }
 }

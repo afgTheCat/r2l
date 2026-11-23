@@ -4841,6 +4841,7 @@ dependencies = [
  "rand 0.10.3",
  "safetensors 0.8.0",
  "serde",
+ "tempfile",
  "yaml_serde",
 ]
 
