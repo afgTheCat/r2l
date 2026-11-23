@@ -13,7 +13,7 @@ use r2l_gym::{GymEnv, GymEnvBuilder};
 use super::resources::{ArtifactSettings, Resources, RolloutReporter};
 pub use super::spec::AlgorithmSpec;
 use super::spec::{self, AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerRolloutMode};
-use crate::{A2CRolloutStats, PPORolloutStats};
+use crate::{A2CRolloutStats, PPORolloutStats, training2::artifacts::TrainingArtifacts};
 use crate::{
     BurnBackendConfig, CandleDeviceConfig, ClipRangeSchedule, EnvBuilder, GradientClippingConfig,
     LearningRateSchedule, OnPolicyControlEndpoint, SamplerExecutionMode, TrainingArtifactsConfig,
@@ -59,22 +59,12 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
             return Ok(ArtifactsWriter::default());
         };
-        if artifact_settings.save_best_policy {
-            let policy_builder = self.spec.learner_config.policy_config.to_legacy();
-            let backend = self.spec.backend.to_legacy();
-            let description = EnvDescription::new(
-                description.observation_space.convert()?,
-                description.action_space.convert()?,
-            );
-            let config = InferenceConfig {
-                policy_builder,
-                description,
-                backend,
-                observation_mode,
-            };
-            config.write_to_dir(&artifact_settings.output_dir)?;
-        }
-        artifact_settings.to_artifacts()
+        let artifacts = TrainingArtifacts::create(
+            artifact_settings.output_dir,
+            &self.spec,
+            &description.convert(),
+        )?;
+        artifacts.into_writer(artifact_settings.writer_settings)
     }
 
     fn build_evaluator(

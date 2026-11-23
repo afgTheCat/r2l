@@ -8,6 +8,7 @@ use crate::{
     constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
     csv_artifact::CsvArtifact,
     hooks::on_policy::{ArtifactsWriter, BestPolicyWriter},
+    training2::artifacts::WriterSettings,
 };
 
 #[derive(Debug, Clone)]
@@ -39,6 +40,11 @@ impl ArtifactSettings {
                 .transpose()?,
         })
     }
+}
+
+struct ArtifactSettings2 {
+    pub output_dir: PathBuf,
+    pub writer_settings: WriterSettings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,7 +103,7 @@ pub enum RolloutReporter {
 }
 
 pub struct Resources {
-    pub artifacts_settings: Option<ArtifactSettings>,
+    pub artifacts_settings: Option<ArtifactSettings2>,
     pub log_progress: bool,
     pub rollout_reporter: RolloutReporter,
     pub on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,

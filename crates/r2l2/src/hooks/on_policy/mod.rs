@@ -6,6 +6,7 @@ use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRunt
 
 use crate::TrainingArtifactsConfig;
 use crate::constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE, TRAINING_TIMINGS_FILE};
+use crate::training2::artifacts::ArtifactsWriter;
 pub(crate) mod commands;
 pub(crate) mod evaluation;
 pub(crate) mod timing;
@@ -62,64 +63,64 @@ impl BestPolicyWriter {
     }
 }
 
-#[derive(Default)]
-pub struct ArtifactsWriter {
-    pub policy_writer: Option<BestPolicyWriter>,
-    pub evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
-    pub timing_records_writer: Option<CsvArtifact<TimingRecord>>,
-}
-
-impl ArtifactsWriter {
-    pub fn needs_evaluator(&self) -> bool {
-        self.policy_writer.is_some() || self.evaluation_results_writer.is_some()
-    }
-
-    pub(crate) fn new(config: &TrainingArtifactsConfig) -> Result<Self, Error> {
-        let dir = &config.output_dir;
-        if config.inference_artifacts || config.evaluation_results || config.training_timings {
-            fs::create_dir_all(dir)?;
-        }
-        Ok(Self {
-            policy_writer: config.inference_artifacts.then(|| BestPolicyWriter {
-                output_dir: dir.clone(),
-                best_reward: None,
-            }),
-            evaluation_results_writer: config
-                .evaluation_results
-                .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
-                .transpose()?,
-            timing_records_writer: config
-                .training_timings
-                .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
-                .transpose()?,
-        })
-    }
-
-    fn write_evaluation_results<A: Actor + ToSafetensors>(
-        &mut self,
-        eval_results: EvaluationResult,
-        actor: A,
-        normalizer: Option<ObsNormalizer>,
-    ) -> Result<(), Error> {
-        if let Some(policy_writer) = self.policy_writer.as_mut() {
-            policy_writer.write(&eval_results, actor, normalizer)?;
-        }
-        if let Some(evaluation_results_writer) = self.evaluation_results_writer.as_mut() {
-            evaluation_results_writer.write(&eval_results)?;
-        }
-        Ok(())
-    }
-
-    fn write_timing_records2(&mut self, timing_record: Option<TimingRecord>) -> Result<(), Error> {
-        let Some(training_records) = self.timing_records_writer.as_mut() else {
-            return Ok(());
-        };
-        let Some(timing_record) = timing_record else {
-            return Ok(());
-        };
-        training_records.write(&timing_record)
-    }
-}
+// #[derive(Default)]
+// pub struct ArtifactsWriter {
+//     pub policy_writer: Option<BestPolicyWriter>,
+//     pub evaluation_results_writer: Option<CsvArtifact<EvaluationResult>>,
+//     pub timing_records_writer: Option<CsvArtifact<TimingRecord>>,
+// }
+//
+// impl ArtifactsWriter {
+//     pub fn needs_evaluator(&self) -> bool {
+//         self.policy_writer.is_some() || self.evaluation_results_writer.is_some()
+//     }
+//
+//     pub(crate) fn new(config: &TrainingArtifactsConfig) -> Result<Self, Error> {
+//         let dir = &config.output_dir;
+//         if config.inference_artifacts || config.evaluation_results || config.training_timings {
+//             fs::create_dir_all(dir)?;
+//         }
+//         Ok(Self {
+//             policy_writer: config.inference_artifacts.then(|| BestPolicyWriter {
+//                 output_dir: dir.clone(),
+//                 best_reward: None,
+//             }),
+//             evaluation_results_writer: config
+//                 .evaluation_results
+//                 .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
+//                 .transpose()?,
+//             timing_records_writer: config
+//                 .training_timings
+//                 .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
+//                 .transpose()?,
+//         })
+//     }
+//
+//     fn write_evaluation_results<A: Actor + ToSafetensors>(
+//         &mut self,
+//         eval_results: EvaluationResult,
+//         actor: A,
+//         normalizer: Option<ObsNormalizer>,
+//     ) -> Result<(), Error> {
+//         if let Some(policy_writer) = self.policy_writer.as_mut() {
+//             policy_writer.write(&eval_results, actor, normalizer)?;
+//         }
+//         if let Some(evaluation_results_writer) = self.evaluation_results_writer.as_mut() {
+//             evaluation_results_writer.write(&eval_results)?;
+//         }
+//         Ok(())
+//     }
+//
+//     fn write_timing_records2(&mut self, timing_record: Option<TimingRecord>) -> Result<(), Error> {
+//         let Some(training_records) = self.timing_records_writer.as_mut() else {
+//             return Ok(());
+//         };
+//         let Some(timing_record) = timing_record else {
+//             return Ok(());
+//         };
+//         training_records.write(&timing_record)
+//     }
+// }
 
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<E: Env + 'static> {
@@ -184,17 +185,14 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
             let actor = runtime.actor();
             let result = evaluator.evaluate(actor.clone())?;
             self.progress.borrow_mut().increase_evaluations();
-            self.artifacts.write_evaluation_results(
-                result,
-                actor,
-                runtime.sampler.obs_normalizer(),
-            )?;
+            self.artifacts
+                .write_evaluation(result, actor, runtime.sampler.obs_normalizer())?;
             Some(result)
         } else {
             None
         };
         let timing_records = self.timing_recorder.get_timing_records();
-        self.artifacts.write_timing_records2(timing_records)?;
+        self.artifacts.write_timing(timing_records)?;
         let progress_result = self.progress.borrow().progress_result();
         let command_result = self.command_handler.process_pending(runtime)?;
         let hook_eval_result = if let Some(evaluation_result) = eval_res
@@ -260,11 +258,8 @@ impl<A: Agent<Actor: ToSafetensors>, E: Env> OnPolicyAlgorithmHooks<A, RolloutSa
                 let actor = runtime.actor();
                 let result = evaluator.evaluate(actor.clone())?;
                 self.progress.borrow_mut().increase_evaluations();
-                self.artifacts.write_evaluation_results(
-                    result,
-                    actor,
-                    runtime.sampler.obs_normalizer(),
-                )
+                self.artifacts
+                    .write_evaluation(result, actor, runtime.sampler.obs_normalizer())
             });
         let notification_result = self.command_handler.notify_stopped();
         match self.error.take() {

@@ -10,7 +10,7 @@ use r2l_core::{
     models::ToSafetensors,
     tensor::VecTensor,
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::spec::AlgorithmSpec;
 use crate::{
@@ -68,20 +68,20 @@ impl TrainingArtifacts {
     /// Creates a new run under an existing parent. An existing destination is an error.
     pub fn create(
         path: impl AsRef<Path>,
-        spec: AlgorithmSpec,
-        description: EnvDescription<VecTensor>,
+        spec: &AlgorithmSpec,
+        description: &EnvDescription<VecTensor>,
     ) -> Result<Self> {
         let path = path.as_ref();
-        let spec_yaml = yaml_serde::to_string(&spec).map_err(Error::wrap)?;
-        let env_yaml = yaml_serde::to_string(&description).map_err(Error::wrap)?;
+        let spec_yaml = yaml_serde::to_string(spec).map_err(Error::wrap)?;
+        let env_yaml = yaml_serde::to_string(description).map_err(Error::wrap)?;
         fs::create_dir(path)?;
         fs::write(path.join("env.yaml"), env_yaml)?;
         fs::write(path.join("spec.yaml"), spec_yaml)?;
         Ok(Self {
             best_policy: None,
             root: path.canonicalize()?,
-            spec,
-            description,
+            spec: spec.clone(),
+            description: description.clone(),
         })
     }
 
@@ -171,27 +171,26 @@ impl ArtifactsWriter {
         })
     }
 
-    pub(crate) fn write_evaluation(&mut self, record: &EvaluationResult) -> Result<()> {
-        if let Some(csv) = &mut self.evaluations {
-            csv.write(record)?;
-        }
-        Ok(())
+    pub(crate) fn write_timing(&mut self, record: Option<TimingRecord>) -> Result<()> {
+        let Some(csv) = &mut self.timings else {
+            return Ok(());
+        };
+        let Some(record) = record else {
+            return Ok(());
+        };
+        csv.write(&record)
     }
 
-    pub(crate) fn write_timing(&mut self, record: &TimingRecord) -> Result<()> {
-        if let Some(csv) = &mut self.timings {
-            csv.write(record)?;
-        }
-        Ok(())
-    }
-
-    /// Saves the actor and its observation statistics only when the score improves.
-    pub fn consider_best_policy(
+    pub fn write_evaluation(
         &mut self,
-        score: f32,
+        record: EvaluationResult,
         actor: impl ToSafetensors,
         normalizer: Option<ObsNormalizer>,
     ) -> Result<()> {
+        if let Some(csv) = &mut self.evaluations {
+            csv.write(&record)?;
+        }
+        let score = record.avg_reward();
         let Some(output) = &mut self.best_policy else {
             return Ok(());
         };
