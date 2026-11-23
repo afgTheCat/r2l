@@ -10,7 +10,6 @@ license = "MIT"
 resolver = "3"
 
 [dependencies]
-tempfile = "3"
 command_barrier = { path = "../../../command_barrier" }
 r2l-gym = { path = "../r2l-gym", version = "0.0.3", optional = true }
 r2l-core = { path = "../r2l-core", version = "0.0.3" }
@@ -34,4 +33,5 @@ python = ["r2l-core/python"]
 cuda = ["r2l-core/cuda", "r2l-distributions/cuda", "candle-core/cuda", "candle-nn/cuda"]
 
 [dev-dependencies]
+tempfile = "3"
 safetensors = "0.8.0"

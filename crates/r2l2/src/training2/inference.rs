@@ -49,8 +49,11 @@ pub struct InferencePolicy<T: R2lTensor> {
 }
 
 impl<T: R2lTensor> InferencePolicy<T> {
-    fn from_artifacts(artifacts: TrainingArtifacts) -> Result<Self, Error> {
-        let policy = artifacts.load_best_policy()?;
+    fn from_artifacts(mut artifacts: TrainingArtifacts) -> Result<Self, Error> {
+        let policy = artifacts
+            .best_policy
+            .take()
+            .ok_or_else(|| Error::invalid_state("load inference policy", "no best policy saved"))?;
         let obs_normalizer = policy
             .normalizer_snapshot
             .map(|n| n.into_normalizer())

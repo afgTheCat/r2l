@@ -257,10 +257,19 @@ impl LearningHookConfig {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub enum NormalizerConfig {
+    #[default]
     Disabled,
-    Enabled { clip: Option<f32> },
+    Enabled {
+        clip: Option<f32>,
+    },
+}
+
+impl NormalizerConfig {
+    pub fn enabled(&self) -> bool {
+        matches!(self, Self::Enabled { .. })
+    }
 }
 
 impl NormalizerConfig {
