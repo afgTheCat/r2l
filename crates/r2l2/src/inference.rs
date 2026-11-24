@@ -1,3 +1,5 @@
+//! Loading and running a saved inference policy.
+
 use std::path::Path;
 
 use burn::tensor::Device as BurnDevice;
@@ -10,8 +12,9 @@ use r2l_distributions::learning_modules::burn_lm::BurnDistributionKind;
 use r2l_distributions::learning_modules::candle_lm::CandleDistributionKind;
 
 use crate::{
+    artifacts::TrainingArtifacts,
     normalizer::{NormalizerMode, ObsNormalizer},
-    training2::{artifacts::TrainingArtifacts, spec::BackendConfig},
+    training::spec::BackendConfig,
 };
 
 /// Backend-independent actor adapted to an environment tensor type.

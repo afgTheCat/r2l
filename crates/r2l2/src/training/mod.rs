@@ -1,0 +1,46 @@
+//! Construction and execution of on-policy training runs.
+
+pub mod builder;
+mod resources;
+pub mod spec;
+
+use r2l_agents::on_policy_algorithms::{a2c::A2C, ppo::PPO};
+use r2l_core::{
+    env::Env,
+    error::Error,
+    models::ToSafetensors,
+    on_policy::algorithm::{Agent, OnPolicyAlgorithm},
+};
+use r2l_distributions::learning_modules::{
+    burn_lm::PolicyValueLearner as BurnPolicyValueLearner,
+    candle_lm::PolicyValueLearner as CandlePolicyValueLearner,
+};
+use spec::AlgorithmSpec;
+
+use crate::{A2CLearningHook, OnPolicyTrainingHooks, PPOLearningHook, sampler::RolloutSampler};
+
+/// PPO agent produced by a Candle-backed algorithm builder.
+pub type PPOCandle = PPO<CandlePolicyValueLearner, PPOLearningHook>;
+/// PPO agent produced by a Burn-backed algorithm builder.
+pub type PPOBurn = PPO<BurnPolicyValueLearner, PPOLearningHook>;
+/// A2C agent produced by a Candle-backed algorithm builder.
+pub type A2CCandle = A2C<CandlePolicyValueLearner, A2CLearningHook>;
+/// A2C agent produced by a Burn-backed algorithm builder.
+pub type A2CBurn = A2C<BurnPolicyValueLearner, A2CLearningHook>;
+
+/// A configured on-policy algorithm and its construction specification.
+pub struct Training<E: Env + 'static, A: Agent<Actor: ToSafetensors>> {
+    spec: AlgorithmSpec,
+    algorithm: OnPolicyAlgorithm<A, RolloutSampler<E>, OnPolicyTrainingHooks<E>>,
+}
+
+impl<E: Env, A: Agent<Actor: ToSafetensors>> Training<E, A> {
+    /// Original specification of this run.
+    pub fn spec(&self) -> &AlgorithmSpec {
+        &self.spec
+    }
+    /// Runs the algorithm until training stops.
+    pub fn train(&mut self) -> Result<(), Error> {
+        self.algorithm.train()
+    }
+}

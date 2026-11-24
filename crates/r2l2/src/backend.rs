@@ -42,14 +42,7 @@ pub type BurnBackend = Autodiff<Flex>;
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct BurnBackendConfig;
 
-/// Serializable backend selection shared by training and inference recipes.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum BackendConfig {
-    /// Candle backend with the selected device.
-    Candle(CandleDeviceConfig),
-    /// Burn Flex backend configuration.
-    Burn(BurnBackendConfig),
-}
+pub use crate::training::spec::BackendConfig;
 
 impl From<CandleDeviceConfig> for BackendConfig {
     fn from(value: CandleDeviceConfig) -> Self {

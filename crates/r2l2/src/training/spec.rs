@@ -1,3 +1,5 @@
+//! Serializable settings and model construction for on-policy training.
+
 use std::{num::NonZeroUsize, sync::mpsc::Sender};
 
 use burn::tensor::Device as BurnDevice;
@@ -36,8 +38,8 @@ use crate::{
     AdamWConfig, ClipRangeSchedule, LearningHook, LearningRateSchedule, PPOSettings, RolloutMode,
     SamplerExecutionMode, SharedTrainingProgress,
     backend::{BurnBackendConfig, CandleDeviceConfig},
-    builders::networks::NetworkBuilder,
     hooks::learning::{TargetKl, reporter::RolloutReporter},
+    networks::NetworkBuilder,
     normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
 };
 
@@ -76,6 +78,12 @@ pub enum OptimizerConfig {
         policy: AdamWConfig,
         value: AdamWConfig,
     },
+}
+
+impl Default for OptimizerConfig {
+    fn default() -> Self {
+        Self::Joint(AdamWConfig::default())
+    }
 }
 
 impl OptimizerConfig {
@@ -305,7 +313,7 @@ pub enum AgentConfig {
     A2C,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum BackendConfig {
     Candle(CandleDeviceConfig),
     Burn(BurnBackendConfig),
@@ -325,6 +333,58 @@ impl Default for EvaluationSettings {
             episodes_per_evaluation: NonZeroUsize::new(5).unwrap(),
             evaluation_execution_mode: SamplerExecutionMode::MultiThreaded,
         }
+    }
+}
+
+impl EvaluationSettings {
+    /// Creates evaluation settings with the default episode count, interval, and execution mode.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the number of episodes collected during each evaluation pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `episodes_per_evaluation` - Number of completed episodes collected per evaluation pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `episodes_per_evaluation` is zero.
+    #[must_use]
+    pub fn with_episodes_per_evaluation(mut self, episodes_per_evaluation: usize) -> Self {
+        self.episodes_per_evaluation = NonZeroUsize::new(episodes_per_evaluation)
+            .expect("evaluation episode count must be greater than zero");
+        self
+    }
+
+    /// Sets how evaluation environments are executed.
+    ///
+    /// # Arguments
+    ///
+    /// * `evaluation_execution_mode` - Whether evaluation workers run on the current thread or on
+    ///   dedicated threads.
+    #[must_use]
+    pub fn with_execution_mode(mut self, evaluation_execution_mode: SamplerExecutionMode) -> Self {
+        self.evaluation_execution_mode = evaluation_execution_mode;
+        self
+    }
+
+    /// Sets the number of training rollouts between evaluation passes.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollouts_per_evaluation` - Number of completed training rollouts between evaluations.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rollouts_per_evaluation` is zero.
+    #[must_use]
+    pub fn with_rollouts_per_evaluation(mut self, rollouts_per_evaluation: usize) -> Self {
+        self.rollouts_per_evaluation = NonZeroUsize::new(rollouts_per_evaluation)
+            .expect("rollouts per evaluation must be greater than zero");
+        self
     }
 }
 

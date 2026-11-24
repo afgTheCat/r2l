@@ -10,15 +10,14 @@ use r2l_core::{
     models::ToSafetensors,
     tensor::VecTensor,
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::spec::AlgorithmSpec;
+use crate::training::spec::{AlgorithmSpec, EvaluationSettings, NormalizerConfig};
 use crate::{
     constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},
     csv_artifact::CsvArtifact,
     hooks::on_policy::{evaluation::EvaluationResult, timing::TimingRecord},
     normalizer::{NormalizerSnapshot, ObsNormalizer},
-    training2::spec::NormalizerConfig,
 };
 
 const BEST: &str = "best_policy";
@@ -125,6 +124,103 @@ impl TrainingArtifacts {
     }
 }
 
+/// Run directory and optional outputs.
+#[derive(Debug, Clone)]
+pub struct ArtifactSettings {
+    pub output_dir: PathBuf,
+    pub writer_settings: WriterSettings,
+}
+
+impl ArtifactSettings {
+    pub fn new(output_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            output_dir: output_dir.into(),
+            writer_settings: WriterSettings::default(),
+        }
+    }
+}
+
+/// Selects the artifacts produced during training and where they are written.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TrainingArtifactsConfig {
+    pub(crate) output_dir: PathBuf,
+    pub(crate) evaluation_results: bool,
+    pub(crate) training_timings: bool,
+    pub(crate) inference_artifacts: bool,
+    pub(crate) evaluation_settings: EvaluationSettings,
+}
+
+impl TrainingArtifactsConfig {
+    /// Creates a configuration that writes all supported training artifacts.
+    ///
+    /// # Arguments
+    ///
+    /// * `output_dir` - Directory in which training artifacts will be written.
+    pub fn new(output_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            output_dir: Self::resolve_and_validate_output_dir(output_dir.into()),
+            evaluation_results: true,
+            training_timings: true,
+            inference_artifacts: true,
+            evaluation_settings: EvaluationSettings::default(),
+        }
+    }
+
+    /// Sets whether evaluation results are written during training.
+    ///
+    /// # Arguments
+    ///
+    /// * `enabled` - Whether to write evaluation results.
+    #[must_use]
+    pub fn with_evaluation_results(mut self, enabled: bool) -> Self {
+        self.evaluation_results = enabled;
+        self
+    }
+
+    /// Sets whether training timing measurements are written.
+    ///
+    /// # Arguments
+    ///
+    /// * `enabled` - Whether to write training timing measurements.
+    #[must_use]
+    pub fn with_training_timings(mut self, enabled: bool) -> Self {
+        self.training_timings = enabled;
+        self
+    }
+
+    /// Sets whether the best policy is saved as inference-ready artifacts.
+    ///
+    /// # Arguments
+    ///
+    /// * `enabled` - Whether to save inference-ready artifacts for the best policy.
+    #[must_use]
+    pub fn with_inference_artifacts(mut self, enabled: bool) -> Self {
+        self.inference_artifacts = enabled;
+        self
+    }
+
+    /// Sets the evaluation behavior used by artifacts and average-reward stopping.
+    ///
+    /// # Arguments
+    ///
+    /// * `evaluation_settings` - Settings that control evaluation frequency and execution.
+    #[must_use]
+    pub fn with_evaluation_settings(mut self, evaluation_settings: EvaluationSettings) -> Self {
+        self.evaluation_settings = evaluation_settings;
+        self
+    }
+
+    fn resolve_and_validate_output_dir(path: PathBuf) -> PathBuf {
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().unwrap().join(path)
+        };
+        assert!(!path.is_file());
+        path
+    }
+}
+
 /// Outputs to enable on a new or reopened run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WriterSettings {
@@ -158,7 +254,7 @@ struct PolicyOutput {
 }
 
 impl ArtifactsWriter {
-    pub(super) fn open(run: TrainingArtifacts, settings: WriterSettings) -> Result<Self> {
+    fn open(run: TrainingArtifacts, settings: WriterSettings) -> Result<Self> {
         let best_policy = settings.save_best_policy.then(|| PolicyOutput {
             directory: run.root.join(BEST),
             normalized: run.spec.obs_normalizer_config.enabled(),
@@ -197,7 +293,7 @@ impl ArtifactsWriter {
         csv.write(&record)
     }
 
-    pub fn write_evaluation(
+    pub(crate) fn write_evaluation(
         &mut self,
         record: EvaluationResult,
         actor: impl ToSafetensors,

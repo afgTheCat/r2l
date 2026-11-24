@@ -1,7 +1,7 @@
 use r2l_core::buffers::TrajectoryBatch;
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRuntime};
 
-use crate::training2::artifacts::ArtifactsWriter;
+use crate::artifacts::ArtifactsWriter;
 pub(crate) mod commands;
 pub(crate) mod evaluation;
 pub(crate) mod timing;

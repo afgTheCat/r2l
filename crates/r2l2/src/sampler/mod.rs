@@ -30,10 +30,7 @@ use r2l_core::{
 use serde::{Deserialize, Serialize};
 use staged_worker_pool::*;
 
-use crate::{
-    builders2::training_specs::SamplerRolloutMode,
-    normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
-};
+use crate::normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer};
 
 /// Execution strategy used by the sampler.
 ///

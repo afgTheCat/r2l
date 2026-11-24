@@ -2,11 +2,8 @@
 mod support;
 
 use r2l2::{
-    CandleDeviceConfig, TrainingLimit,
-    builders2::{
-        A2CBuilder, PPOBuilder,
-        training_specs::{AgentConfig, BackendConfig, SamplerRolloutMode},
-    },
+    A2CBuilder, BackendConfig, CandleDeviceConfig, PPOBuilder, TrainingLimit,
+    training::spec::{AgentConfig, SamplerRolloutMode},
 };
 
 #[test]
@@ -64,10 +61,10 @@ fn a2c_runs_on_both_backends() {
 }
 
 #[test]
-fn builders_write_the_same_loadable_run_layout() {
+fn candle_and_burn_write_loadable_training_artifacts() {
     let parent = tempfile::tempdir().unwrap();
-    let first = parent.path().join("builders");
-    let second = parent.path().join("builders2");
+    let first = parent.path().join("candle");
+    let second = parent.path().join("burn");
 
     r2l2::PPOBuilder::new(support::environment, 1)
         .unwrap()
@@ -77,7 +74,6 @@ fn builders_write_the_same_loadable_run_layout() {
         .with_training_limit(TrainingLimit::rollouts(1))
         .build()
         .unwrap()
-        .into_algorithm()
         .train()
         .unwrap();
     PPOBuilder::new(support::environment, 1)
