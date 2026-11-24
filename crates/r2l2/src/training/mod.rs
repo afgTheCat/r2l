@@ -39,6 +39,7 @@ impl<E: Env, A: Agent<Actor: ToSafetensors>> Training<E, A> {
     pub fn spec(&self) -> &AlgorithmSpec {
         &self.spec
     }
+
     /// Runs the algorithm until training stops.
     pub fn train(&mut self) -> Result<(), Error> {
         self.algorithm.train()

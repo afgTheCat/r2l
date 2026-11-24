@@ -290,7 +290,7 @@ pub enum RewardNormalizerConfig {
 }
 
 impl RewardNormalizerConfig {
-    pub fn build(&self, count: NonZeroUsize) -> Option<RewardNormalizer> {
+    pub(super) fn build(&self, count: NonZeroUsize) -> Option<RewardNormalizer> {
         match self {
             Self::Disabled => None,
             Self::Enabled { gamma, clip_reward } => {
@@ -403,11 +403,6 @@ pub struct AlgorithmSpec {
     pub agent_config: AgentConfig,
     pub seed: Option<u64>,
     pub evaluation_settings: Option<EvaluationSettings>,
-}
-
-pub enum LearnerKind {
-    BurnPolicyValueLearner(BurnPolicyValueLearner),
-    CandlePolicyValueLearner(CandlePolicyValueLearner),
 }
 
 impl AlgorithmSpec {
@@ -569,6 +564,7 @@ impl AlgorithmSpec {
         A2C { lm, hooks, params }
     }
 }
+
 impl AlgorithmSpec {
     pub(crate) fn ppo_settings_mut(&mut self) -> &mut PPOConfig {
         match &mut self.agent_config {

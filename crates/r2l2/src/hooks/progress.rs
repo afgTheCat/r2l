@@ -62,8 +62,8 @@ impl TrainingLimit {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct TrainingCounters {
+#[derive(Clone, Default)]
+struct TrainingCounters {
     completed_rollouts: usize,
     steps_taken: usize,
     n_evaluations: usize,
@@ -86,14 +86,6 @@ impl TrainingProgress {
     #[must_use]
     pub fn n_envs(&self) -> NonZeroUsize {
         self.n_envs
-    }
-
-    pub(crate) fn counters(&self) -> TrainingCounters {
-        self.counters.clone()
-    }
-
-    pub(crate) fn restore_counters(&mut self, counters: TrainingCounters) {
-        self.counters = counters;
     }
 
     /// Creates progress shared by the training and learning hooks.

@@ -23,10 +23,6 @@ use crate::{
 const BEST: &str = "best_policy";
 const SCORE: &str = "score.yaml";
 
-fn read_yaml<T: DeserializeOwned>(path: PathBuf) -> Result<T> {
-    yaml_serde::from_reader(fs::File::open(path)?).map_err(Error::wrap)
-}
-
 /// One evaluated actor and the observation statistics used with it.
 pub struct BestPolicyArtifacts {
     pub best_reward: f32,
@@ -39,10 +35,10 @@ impl BestPolicyArtifacts {
         if !dir.try_exists()? {
             return Ok(None);
         }
-        let best_reward: f32 = read_yaml(dir.join(SCORE))?;
+        let best_reward: f32 = TrainingArtifacts::read_yaml(dir.join(SCORE))?;
         let safetensor = fs::read(dir.join(ACTOR_FILE))?;
         let normalizer_snapshot = if normalizer_config.enabled() {
-            Some(read_yaml(dir.join(NORMALIZER_FILE))?)
+            Some(TrainingArtifacts::read_yaml(dir.join(NORMALIZER_FILE))?)
         } else {
             None
         };

@@ -18,8 +18,6 @@ candle-core = { version = "0.11.0" }
 candle-nn = { version = "0.11.0" }
 burn = { version = "0.22.0", default-features = false, features = ["std", "rayon", "simd", "autodiff", "optim"] }
 r2l-distributions = { path = "../r2l-distributions", version = "0.0.3" }
-rand = "0.10.3"
-derive_more = "2.1.1"
 bimodal-array = { path = "../../../bimodal-array", version = "0.1.4" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 yaml_serde = { version = "0.10.7" }
@@ -34,4 +32,3 @@ cuda = ["r2l-core/cuda", "r2l-distributions/cuda", "candle-core/cuda", "candle-n
 
 [dev-dependencies]
 tempfile = "3"
-safetensors = "0.8.0"

@@ -159,31 +159,6 @@ impl ObsNormalizer {
         self.apply_slice_in_place(std::slice::from_mut(obs))
     }
 
-    /// Restores statistics in place so existing handles observe the restored values.
-    /// The update/read-only mode of each handle is preserved.
-    ///
-    /// # Errors
-    /// Returns an error if the snapshot shape differs or its tensors cannot be reconstructed.
-    ///
-    /// # Panics
-    /// Panics if the shared statistics lock is poisoned.
-    ///
-    /// # Arguments
-    ///
-    /// * `snapshot` - Saved statistics and clipping settings to install in all shared handles.
-    pub fn load_snapshot(&self, snapshot: NormalizerSnapshot) -> Result<()> {
-        let restored = snapshot.into_normalizer()?;
-        let restored = restored.inner.lock().unwrap();
-        let mut inner = self.inner.lock().unwrap();
-        inner
-            .rm
-            .mean
-            .to_shape()
-            .ensure_equal(&restored.rm.mean.to_shape(), "restore normalizer")?;
-        *inner = restored.clone();
-        Ok(())
-    }
-
     /// Captures the current statistics in a backend-independent form.
     ///
     /// # Panics
@@ -344,15 +319,6 @@ impl RewardNormalizer {
         }
     }
 
-    pub(crate) fn statistics(&self) -> RunningMeanStdF32 {
-        self.return_rms.clone()
-    }
-
-    pub(crate) fn restore_statistics(&mut self, statistics: RunningMeanStdF32) {
-        self.return_rms = statistics;
-        self.reset_returns();
-    }
-
     /// Clears environment-local discounted returns while preserving running statistics.
     pub(crate) fn reset_returns(&mut self) {
         self.reward_accumulator.fill(0.0);
@@ -371,15 +337,4 @@ pub enum RewardNormalizerConfig {
         /// Absolute limit applied to normalized rewards.
         clip_reward: f32,
     },
-}
-
-impl RewardNormalizerConfig {
-    pub fn build(self, count: NonZeroUsize) -> Option<RewardNormalizer> {
-        match self {
-            Self::Disabled => None,
-            Self::Enabled { gamma, clip_reward } => {
-                Some(RewardNormalizer::new(count, gamma, clip_reward))
-            }
-        }
-    }
 }

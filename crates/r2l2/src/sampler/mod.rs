@@ -298,24 +298,6 @@ impl<E: Env + 'static> RolloutSampler<E> {
             Pool::Staged(pool) => Some(pool.normalizer()),
         }
     }
-
-    pub(crate) fn restore_obs_normalizer(
-        &mut self,
-        snapshot: crate::normalizer::NormalizerSnapshot,
-    ) -> Result<()> {
-        let Pool::Staged(pool) = &mut self.pool else {
-            return Err(Error::invalid_state(
-                "restore normalizer",
-                "observation normalization is disabled",
-            ));
-        };
-        pool.restore_normalizer(snapshot)?;
-        self.pool.clear();
-        if let Some(normalizer) = &mut self.reward_normalizer {
-            normalizer.reset_returns();
-        }
-        Ok(())
-    }
 }
 
 impl<E: Env + 'static> Sampler for RolloutSampler<E> {
@@ -352,41 +334,5 @@ impl<E: Env + 'static> Sampler for RolloutSampler<E> {
             Pool::Local(pool) => Views::Local(pool.views()),
             Pool::Staged(pool) => Views::Staged(pool.views()),
         }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SamplerBuilder {
-    pub rollout_mode: RolloutMode,
-    pub execution_mode: SamplerExecutionMode,
-}
-
-impl Default for SamplerBuilder {
-    fn default() -> Self {
-        Self {
-            rollout_mode: RolloutMode::step_bound(1024),
-            execution_mode: SamplerExecutionMode::MultiThreaded,
-        }
-    }
-}
-
-impl SamplerBuilder {
-    pub fn build<E: Env + 'static>(
-        self,
-        env_builder: EnvBuilderType<E>,
-        obs_normalizer: Option<ObsNormalizer>,
-        reward_normalizer: Option<RewardNormalizer>,
-    ) -> Result<RolloutSampler<E>> {
-        let Self {
-            rollout_mode,
-            execution_mode,
-        } = self;
-        RolloutSampler::new(
-            env_builder,
-            execution_mode,
-            rollout_mode,
-            obs_normalizer,
-            reward_normalizer,
-        )
     }
 }

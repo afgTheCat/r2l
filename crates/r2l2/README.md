@@ -12,7 +12,7 @@ This standalone Rust crate builds PPO and A2C training runs for Candle and Burn.
 ## Run from this crate
 
 ```sh
-cargo test
+cargo check --all-targets
 cargo run --example train_and_infer
 ```
 

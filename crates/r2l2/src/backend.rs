@@ -84,16 +84,6 @@ impl Default for BackendConfig {
     }
 }
 
-impl BackendConfig {
-    /// Creates the runtime backend from its configuration.
-    pub(crate) fn build(self) -> Result<Backend, Error> {
-        Ok(match self {
-            Self::Candle(config) => Backend::Candle(config.build()?),
-            Self::Burn(_) => Backend::Burn,
-        })
-    }
-}
-
 /// Runtime backend created after configuration has been loaded.
 pub(crate) enum Backend {
     Candle(Device),
@@ -119,9 +109,3 @@ impl Backend {
         Ok(())
     }
 }
-
-/// Backend configurations convertible to and from the serialized backend selection.
-pub trait SupportedBackend: TryFrom<BackendConfig> + TryInto<BackendConfig> {}
-
-impl SupportedBackend for CandleDeviceConfig {}
-// impl SupportedBackend for BurnDevice {}

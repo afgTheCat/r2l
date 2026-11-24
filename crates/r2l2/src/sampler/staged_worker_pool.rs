@@ -178,18 +178,6 @@ impl<E: Env + 'static> StagedWorkerPool<E> {
         self.obs_normalizer.clone()
     }
 
-    pub(super) fn restore_normalizer(
-        &mut self,
-        snapshot: crate::normalizer::NormalizerSnapshot,
-    ) -> Result<()> {
-        self.obs_normalizer.load_snapshot(snapshot)?;
-        self.workers.reset()?;
-        self.obs_normalizer
-            .with_mode(NormalizerMode::ReadOnly)
-            .apply_slice_in_place(&mut self.states.lock().expect("workers released states"))?;
-        Ok(())
-    }
-
     pub(super) fn with_buffers(&mut self, apply: impl FnOnce(&mut [TrajectoryBuffer<E::Tensor>])) {
         apply(&mut self.buffers);
     }
