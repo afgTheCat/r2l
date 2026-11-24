@@ -10,14 +10,13 @@ use crate::{
     OnPolicyTrainingHooks, RolloutMode, SamplerExecutionMode, TrainingLimit,
     hooks::{
         on_policy::{
-            ArtifactsWriter,
             commands::OnPolicyCommandHandler,
             evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
             timing::TimingRecorder,
         },
         progress::SharedTrainingProgress,
     },
-    inference::{InferenceConfig, InferenceObservationMode},
+    training2::artifacts::ArtifactsWriter,
 };
 use crate::{
     normalizer::{NormalizerMode, ObsNormalizer},
@@ -204,31 +203,8 @@ impl OnPolicyHookConfig {
         env_builder: &EnvBuilderType<E>,
         obs_normalizer: Option<ObsNormalizer>,
         progress: SharedTrainingProgress,
-        construction: crate::training::Construction,
+        artifacts: ArtifactsWriter,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-        if let Some(config) = &self.training_artifacts
-            && config.inference_artifacts
-        {
-            let observation_mode = if obs_normalizer.is_some() {
-                InferenceObservationMode::Normalized
-            } else {
-                InferenceObservationMode::Raw
-            };
-            // TODO: ehm, are we sure about this? We create an InferenceConfig just instantly
-            // conssume it
-            InferenceConfig::new(
-                construction
-                    .recipe
-                    .config
-                    .learner_builder
-                    .policy_config
-                    .clone(),
-                construction.description.clone(),
-                observation_mode,
-                construction.recipe.backend,
-            )
-            .write_to_dir(&config.output_dir)?;
-        }
         let evaluator = if self.needs_evaluator() {
             let defaults = EvaluationSettings::default();
             let settings = self
@@ -261,12 +237,6 @@ impl OnPolicyHookConfig {
             TimingRecorder::disabled()
         };
         let command_handler = OnPolicyCommandHandler::new(None);
-        let artifacts = self
-            .training_artifacts
-            .as_ref()
-            .map(ArtifactsWriter::new)
-            .transpose()?
-            .unwrap_or_default();
         let hooks = OnPolicyTrainingHooks::new(
             progress,
             evaluator,

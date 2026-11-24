@@ -79,7 +79,7 @@ pub enum OptimizerConfig {
 }
 
 impl OptimizerConfig {
-    pub(super) fn for_each_mut(&mut self, mut update: impl FnMut(&mut AdamWConfig)) {
+    pub(crate) fn for_each_mut(&mut self, mut update: impl FnMut(&mut AdamWConfig)) {
         match self {
             Self::Joint(config) => update(config),
             Self::Split { policy, value } => {
@@ -105,14 +105,6 @@ pub struct PolicyBuilder {
 }
 
 impl PolicyBuilder {
-    pub fn to_legacy(&self) -> crate::builders::PolicyBuilder {
-        crate::builders::PolicyBuilder {
-            network: self.network.clone(),
-            log_std_init: self.log_std_init,
-            sde: self.sde,
-        }
-    }
-
     fn sde_action_size<T: R2lTensor>(action_space: &Space<T>) -> Result<usize, Error> {
         match action_space {
             Space::Box { shape, .. } => Ok(shape.num_elements()),
@@ -319,15 +311,6 @@ pub enum BackendConfig {
     Burn(BurnBackendConfig),
 }
 
-impl BackendConfig {
-    pub fn to_legacy(&self) -> crate::BackendConfig {
-        match *self {
-            Self::Candle(device) => device.into(),
-            Self::Burn(backend) => backend.into(),
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct EvaluationSettings {
     pub episodes_per_evaluation: NonZeroUsize,
@@ -505,7 +488,7 @@ impl AlgorithmSpec {
         Ok(ppo)
     }
 
-    pub(super) fn a2c_algorithm<LM: OnPolicyLearner>(
+    pub(crate) fn a2c_algorithm<LM: OnPolicyLearner>(
         &mut self,
         lm: LM,
         progress: SharedTrainingProgress,
@@ -527,14 +510,14 @@ impl AlgorithmSpec {
     }
 }
 impl AlgorithmSpec {
-    pub(super) fn ppo_settings_mut(&mut self) -> &mut PPOConfig {
+    pub(crate) fn ppo_settings_mut(&mut self) -> &mut PPOConfig {
         match &mut self.agent_config {
             AgentConfig::PPO(config) => config,
             AgentConfig::A2C => unreachable!("PPO builder always holds PPO settings"),
         }
     }
 
-    pub(super) fn fresh(agent_config: AgentConfig) -> Self {
+    pub(crate) fn fresh(agent_config: AgentConfig) -> Self {
         let network = NetworkConfig::Mlp(r2l_core::networks::MlpConfig {
             hidden_layers: vec![64, 64],
             activation: Default::default(),

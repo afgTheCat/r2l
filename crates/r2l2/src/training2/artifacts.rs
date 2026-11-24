@@ -10,7 +10,7 @@ use r2l_core::{
     models::ToSafetensors,
     tensor::VecTensor,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::spec::AlgorithmSpec;
 use crate::{
@@ -126,14 +126,25 @@ impl TrainingArtifacts {
 }
 
 /// Outputs to enable on a new or reopened run.
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct WriterSettings {
     pub write_evaluations: bool,
     pub write_timings: bool,
     pub save_best_policy: bool,
 }
 
+impl From<&crate::TrainingArtifactsConfig> for WriterSettings {
+    fn from(config: &crate::TrainingArtifactsConfig) -> Self {
+        Self {
+            write_evaluations: config.evaluation_results,
+            write_timings: config.training_timings,
+            save_best_policy: config.inference_artifacts,
+        }
+    }
+}
+
 /// A single writer for a run directory.
+#[derive(Default)]
 pub struct ArtifactsWriter {
     best_policy: Option<PolicyOutput>,
     evaluations: Option<CsvArtifact<EvaluationResult>>,
@@ -150,10 +161,7 @@ impl ArtifactsWriter {
     pub(super) fn open(run: TrainingArtifacts, settings: WriterSettings) -> Result<Self> {
         let best_policy = settings.save_best_policy.then(|| PolicyOutput {
             directory: run.root.join(BEST),
-            normalized: matches!(
-                run.spec.obs_normalizer_config,
-                super::spec::NormalizerConfig::Enabled { .. }
-            ),
+            normalized: run.spec.obs_normalizer_config.enabled(),
             best_reward: run.best_policy.map(|policy| policy.best_reward),
         });
         let evaluations = settings
@@ -169,6 +177,14 @@ impl ArtifactsWriter {
             evaluations,
             timings,
         })
+    }
+
+    pub(crate) fn needs_evaluator(&self) -> bool {
+        self.evaluations.is_some() || self.best_policy.is_some()
+    }
+
+    pub(crate) fn records_timings(&self) -> bool {
+        self.timings.is_some()
     }
 
     pub(crate) fn write_timing(&mut self, record: Option<TimingRecord>) -> Result<()> {
@@ -197,7 +213,7 @@ impl ArtifactsWriter {
         if !score.is_finite() || output.best_reward.is_some_and(|best| score <= best) {
             return Ok(());
         }
-        if normalizer.is_some() != output.normalized {
+        if output.normalized != normalizer.is_some() {
             return Err(Error::invalid_state(
                 "write best policy",
                 "normalizer presence disagrees with run specification",

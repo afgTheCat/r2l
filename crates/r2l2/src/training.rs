@@ -1,22 +1,9 @@
 //! Assembly of the built-in agent, sampler, and lifecycle hooks.
 
 use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithm};
-use r2l_core::{
-    env::{Env, EnvDescription},
-    models::ToSafetensors,
-    tensor::VecTensor,
-};
+use r2l_core::{env::Env, models::ToSafetensors};
 
-use crate::{OnPolicyHooks, OnPolicyRecipe, OnPolicySampler, PPOBurn};
-
-/// Construction information retained through execution without runtime introspection.
-/// Initialization seeds are removed when the builder creates this value.
-#[derive(Clone)]
-pub(crate) struct Construction {
-    pub recipe: OnPolicyRecipe,
-    pub n_envs: usize,
-    pub description: EnvDescription<VecTensor>,
-}
+use crate::{OnPolicyHooks, OnPolicySampler, PPOBurn};
 
 /// Connected components of a built-in training run.
 ///

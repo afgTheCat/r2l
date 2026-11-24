@@ -168,8 +168,12 @@ impl<T: R2lTensor> EnvDescription<T> {
         self.observation_space.size()
     }
 
-    pub fn convert<T2: R2lTensor>(&self) -> EnvDescription<T2> {
-        todo!()
+    /// Converts both spaces to another tensor type.
+    pub fn convert<U: R2lTensor>(&self) -> Result<EnvDescription<U>, Error> {
+        Ok(EnvDescription::new(
+            self.observation_space.convert()?,
+            self.action_space.convert()?,
+        ))
     }
 }
 

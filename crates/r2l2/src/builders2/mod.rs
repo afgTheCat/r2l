@@ -26,14 +26,13 @@ use crate::{
     OnPolicyTrainingHooks, RolloutMode,
     builders2::resources::Resources,
     hooks::on_policy::{
-        ArtifactsWriter,
         commands::OnPolicyCommandHandler,
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
         timing::TimingRecorder,
     },
-    inference::{InferenceConfig, InferenceObservationMode},
     normalizer::{NormalizerMode, ObsNormalizer},
     sampler::RolloutSampler,
+    training2::artifacts::{ArtifactsWriter, TrainingArtifacts},
 };
 
 /// Algorithm and backend selection.
@@ -55,30 +54,16 @@ pub struct OnPolicyBuilder<E: Env + 'static, ALG> {
 }
 
 impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
-    fn artifacts(
-        &self,
-        description: &EnvDescription<E::Tensor>,
-        observation_mode: InferenceObservationMode,
-    ) -> Result<ArtifactsWriter, Error> {
+    fn artifacts(&self, description: &EnvDescription<E::Tensor>) -> Result<ArtifactsWriter, Error> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
             return Ok(ArtifactsWriter::default());
         };
-        if artifact_settings.save_best_policy {
-            let policy_builder = self.spec.learner_config.policy_config.to_legacy();
-            let backend = self.spec.backend.to_legacy();
-            let description = EnvDescription::new(
-                description.observation_space.convert()?,
-                description.action_space.convert()?,
-            );
-            let config = InferenceConfig {
-                policy_builder,
-                description,
-                backend,
-                observation_mode,
-            };
-            config.write_to_dir(&artifact_settings.output_dir)?;
-        }
-        artifact_settings.to_artifacts()
+        TrainingArtifacts::create(
+            &artifact_settings.output_dir,
+            &self.spec,
+            &description.convert()?,
+        )?
+        .into_writer(artifact_settings.writer_settings())
     }
 
     fn build_evaluator(
@@ -115,12 +100,8 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         description: &EnvDescription<E::Tensor>,
         on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-        let obesrvation_mode = obs_normalizer
-            .as_ref()
-            .and_then(|_| Some(InferenceObservationMode::Normalized))
-            .unwrap_or(InferenceObservationMode::Raw);
-        let artifacts = self.artifacts(description, obesrvation_mode)?;
-        let timing_recorder = if artifacts.timing_records_writer.is_some() {
+        let artifacts = self.artifacts(description)?;
+        let timing_recorder = if artifacts.records_timings() {
             TimingRecorder::create(progress.clone())
         } else {
             TimingRecorder::disabled()
@@ -752,9 +733,9 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_candle_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_candle_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender()?;
         let agent = self
@@ -826,9 +807,9 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_burn_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_burn_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender()?;
         let agent = self
@@ -871,9 +852,9 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_candle_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_candle_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender()?;
         let agent = self
@@ -901,9 +882,9 @@ impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_burn_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_burn_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender()?;
         let agent = self

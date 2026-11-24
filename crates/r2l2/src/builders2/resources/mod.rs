@@ -1,13 +1,11 @@
-use std::{cell::RefCell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc, sync::mpsc::Sender};
+use std::{cell::RefCell, num::NonZeroUsize, path::PathBuf, rc::Rc, sync::mpsc::Sender};
 
 use r2l_core::error::Error;
 
 use crate::{
     A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats,
     builders2::training_specs::{OnPolicyLearningLimit, SamplerRolloutMode},
-    constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
-    csv_artifact::CsvArtifact,
-    hooks::on_policy::{ArtifactsWriter, BestPolicyWriter},
+    training2::artifacts::WriterSettings,
 };
 
 #[derive(Debug, Clone)]
@@ -19,25 +17,12 @@ pub struct ArtifactSettings {
 }
 
 impl ArtifactSettings {
-    pub fn to_artifacts(&self) -> Result<ArtifactsWriter, Error> {
-        let dir = &self.output_dir;
-        if self.save_best_policy || self.write_evaluations || self.write_timings {
-            fs::create_dir_all(dir)?;
+    pub(super) fn writer_settings(&self) -> WriterSettings {
+        WriterSettings {
+            write_evaluations: self.write_evaluations,
+            write_timings: self.write_timings,
+            save_best_policy: self.save_best_policy,
         }
-        Ok(ArtifactsWriter {
-            policy_writer: self.save_best_policy.then(|| BestPolicyWriter {
-                output_dir: dir.clone(),
-                best_reward: None,
-            }),
-            evaluation_results_writer: self
-                .write_evaluations
-                .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
-                .transpose()?,
-            timing_records_writer: self
-                .write_timings
-                .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
-                .transpose()?,
-        })
     }
 }
 

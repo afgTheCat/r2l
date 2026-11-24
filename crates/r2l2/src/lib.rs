@@ -13,7 +13,6 @@ pub mod builders2;
 mod constants;
 mod csv_artifact;
 mod hooks;
-mod inference;
 pub mod normalizer;
 mod recipe;
 mod sampler;
@@ -36,7 +35,6 @@ pub use hooks::on_policy::{
 pub use hooks::progress::{SharedTrainingProgress, TrainingLimit, TrainingProgress};
 /// Built-in rollout sampler used by training assemblies.
 pub type OnPolicySampler<E> = sampler::RolloutSampler<E>;
-pub use inference::{InferenceEnv, InferencePolicy, InferenceRunner};
 pub use r2l_core::error::{self, Error};
 pub use r2l_core::{
     Shape,
@@ -49,6 +47,7 @@ pub use r2l_distributions::distributions::sde::SdeConfig;
 pub use r2l_gym::{GymEnv, GymEnvBuilder};
 pub use recipe::{AlgorithmConfig, OnPolicyRecipe};
 pub use sampler::{RolloutMode, SamplerExecutionMode};
+pub use training2::inference::{InferenceEnv, InferencePolicy, InferenceRunner};
 mod training;
 pub use training::{Training, TrainingAlgorithm};
 mod training2;

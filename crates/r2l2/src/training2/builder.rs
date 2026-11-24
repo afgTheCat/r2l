@@ -13,7 +13,10 @@ use r2l_gym::{GymEnv, GymEnvBuilder};
 use super::resources::{ArtifactSettings, Resources, RolloutReporter};
 pub use super::spec::AlgorithmSpec;
 use super::spec::{self, AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerRolloutMode};
-use crate::{A2CRolloutStats, PPORolloutStats, training2::artifacts::TrainingArtifacts};
+use crate::{
+    A2CRolloutStats, PPORolloutStats,
+    training2::artifacts::{ArtifactsWriter, TrainingArtifacts},
+};
 use crate::{
     BurnBackendConfig, CandleDeviceConfig, ClipRangeSchedule, EnvBuilder, GradientClippingConfig,
     LearningRateSchedule, OnPolicyControlEndpoint, SamplerExecutionMode, TrainingArtifactsConfig,
@@ -22,12 +25,10 @@ use crate::{
 use crate::{
     OnPolicyTrainingHooks, RolloutMode,
     hooks::on_policy::{
-        ArtifactsWriter,
         commands::OnPolicyCommandHandler,
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
         timing::TimingRecorder,
     },
-    inference::{InferenceConfig, InferenceObservationMode},
     normalizer::{NormalizerMode, ObsNormalizer},
     sampler::RolloutSampler,
 };
@@ -51,18 +52,14 @@ pub struct OnPolicyBuilder<E: Env + 'static, ALG> {
 }
 
 impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
-    fn artifacts(
-        &self,
-        description: &EnvDescription<E::Tensor>,
-        observation_mode: InferenceObservationMode,
-    ) -> Result<ArtifactsWriter, Error> {
+    fn artifacts(&self, description: &EnvDescription<E::Tensor>) -> Result<ArtifactsWriter, Error> {
         let Some(artifact_settings) = self.resources.artifacts_settings.as_ref() else {
             return Ok(ArtifactsWriter::default());
         };
         let artifacts = TrainingArtifacts::create(
-            artifact_settings.output_dir,
+            &artifact_settings.output_dir,
             &self.spec,
-            &description.convert(),
+            &description.convert()?,
         )?;
         artifacts.into_writer(artifact_settings.writer_settings)
     }
@@ -101,12 +98,8 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         description: &EnvDescription<E::Tensor>,
         on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-        let obesrvation_mode = obs_normalizer
-            .as_ref()
-            .and_then(|_| Some(InferenceObservationMode::Normalized))
-            .unwrap_or(InferenceObservationMode::Raw);
-        let artifacts = self.artifacts(description, obesrvation_mode)?;
-        let timing_recorder = if artifacts.timing_records_writer.is_some() {
+        let artifacts = self.artifacts(description)?;
+        let timing_recorder = if artifacts.records_timings() {
             TimingRecorder::create(progress.clone())
         } else {
             TimingRecorder::disabled()
@@ -216,12 +209,15 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
             episodes_per_evaluation: c.evaluation_settings.episodes_per_evaluation,
             evaluation_execution_mode: c.evaluation_settings.evaluation_execution_mode,
         });
-        self.resources.artifacts_settings = config.map(|c| ArtifactSettings {
+        self.with_artifact_settings(config.map(|c| ArtifactSettings {
+            writer_settings: (&c).into(),
             output_dir: c.output_dir,
-            write_evaluations: c.evaluation_results,
-            write_timings: c.training_timings,
-            save_best_policy: c.inference_artifacts,
-        });
+        }))
+    }
+
+    /// Selects the run directory and optional outputs, preserving the evaluation schedule.
+    pub fn with_artifact_settings(mut self, settings: impl Into<Option<ArtifactSettings>>) -> Self {
+        self.resources.artifacts_settings = settings.into();
         self
     }
 
@@ -748,9 +744,9 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_candle_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_candle_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender();
         let agent = self
@@ -828,9 +824,9 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::PPOBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_burn_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_burn_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender();
         let agent = self
@@ -879,9 +875,9 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_candle_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_candle_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender();
         let agent = self
@@ -915,9 +911,9 @@ impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
     pub fn build(mut self) -> Result<BuiltAlgorithm<E, crate::A2CBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
+        let learner = self.spec.try_burn_learner(&description)?;
         let (sampler, hooks) =
             self.build_sampler_and_training_hooks(&description, progress.clone())?;
-        let learner = self.spec.try_burn_learner(&description)?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender();
         let agent = self
@@ -967,5 +963,86 @@ impl A2CBuilder<GymEnv> {
     /// Returns an error if `num_envs` is zero.
     pub fn gym<EB: Into<GymEnvBuilder>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
         Self::new(env_builder.into(), num_envs)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../examples/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SeedRecorder {
+        env: support::CounterEnv,
+        seeds: Sender<u64>,
+    }
+
+    impl Env for SeedRecorder {
+        type Tensor = crate::VecTensor;
+
+        fn reset(&mut self, seed: u64) -> Result<Self::Tensor, Error> {
+            self.seeds.send(seed).unwrap();
+            self.env.reset(seed)
+        }
+
+        fn step(&mut self, action: Self::Tensor) -> Result<crate::Snapshot<Self::Tensor>, Error> {
+            self.env.step(action)
+        }
+
+        fn env_description(&self) -> EnvDescription<Self::Tensor> {
+            self.env.env_description()
+        }
+    }
+
+    #[test]
+    fn run_seed_controls_initial_training_and_evaluation_resets() {
+        let resets = |ambient_seed, run_seed| {
+            r2l_core::rng::set_seed(ambient_seed);
+            let (seeds, receiver) = std::sync::mpsc::channel();
+            let factory = move || {
+                Ok(SeedRecorder {
+                    env: support::environment()?,
+                    seeds: seeds.clone(),
+                })
+            };
+            let _run = PPOBuilder::new(factory, 1)
+                .unwrap()
+                .with_seed(Some(run_seed))
+                .with_avg_reward_threshold(Some(1.0))
+                .build()
+                .unwrap();
+            receiver.try_iter().collect::<Vec<_>>()
+        };
+        let first = resets(1, 42);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, resets(2, 42));
+        assert_ne!(first, resets(1, 43));
+    }
+
+    #[test]
+    fn path_only_run_writes_loadable_metadata() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = parent.path().join("run");
+        let mut algorithm = PPOBuilder::new(support::environment, 1)
+            .unwrap()
+            .with_artifact_settings(ArtifactSettings::new(&path))
+            .with_seed(Some(42))
+            .with_rollout_steps(4)
+            .with_sample_size(4)
+            .with_total_epochs(1)
+            .with_training_limit(TrainingLimit::rollouts(1))
+            .build()
+            .unwrap();
+        algorithm.train().unwrap();
+        let artifacts = TrainingArtifacts::load(&path).unwrap();
+        assert_eq!(artifacts.spec().seed, Some(42));
+        assert_eq!(artifacts.description().observation_size(), 1);
+        assert!(matches!(
+            artifacts.description().action_space,
+            crate::Space::Discrete(2)
+        ));
+        assert_eq!(path.read_dir().unwrap().count(), 2);
     }
 }

@@ -1,50 +1,22 @@
-use std::{cell::RefCell, fs, num::NonZeroUsize, path::PathBuf, rc::Rc, sync::mpsc::Sender};
+use std::{cell::RefCell, num::NonZeroUsize, path::PathBuf, rc::Rc, sync::mpsc::Sender};
 
-use r2l_core::error::Error;
-
+use super::artifacts::WriterSettings;
 use super::spec::{OnPolicyLearningLimit, SamplerRolloutMode};
-use crate::{
-    A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats,
-    constants::{EVALUATIONS_FILE, TRAINING_TIMINGS_FILE},
-    csv_artifact::CsvArtifact,
-    hooks::on_policy::{ArtifactsWriter, BestPolicyWriter},
-    training2::artifacts::WriterSettings,
-};
+use crate::{A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats};
 
 #[derive(Debug, Clone)]
 pub struct ArtifactSettings {
     pub output_dir: PathBuf,
-    pub write_evaluations: bool,
-    pub write_timings: bool,
-    pub save_best_policy: bool,
+    pub writer_settings: WriterSettings,
 }
 
 impl ArtifactSettings {
-    pub fn to_artifacts(&self) -> Result<ArtifactsWriter, Error> {
-        let dir = &self.output_dir;
-        if self.save_best_policy || self.write_evaluations || self.write_timings {
-            fs::create_dir_all(dir)?;
+    pub fn new(output_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            output_dir: output_dir.into(),
+            writer_settings: WriterSettings::default(),
         }
-        Ok(ArtifactsWriter {
-            policy_writer: self.save_best_policy.then(|| BestPolicyWriter {
-                output_dir: dir.clone(),
-                best_reward: None,
-            }),
-            evaluation_results_writer: self
-                .write_evaluations
-                .then(|| CsvArtifact::open(&dir.join(EVALUATIONS_FILE)))
-                .transpose()?,
-            timing_records_writer: self
-                .write_timings
-                .then(|| CsvArtifact::open(&dir.join(TRAINING_TIMINGS_FILE)))
-                .transpose()?,
-        })
     }
-}
-
-struct ArtifactSettings2 {
-    pub output_dir: PathBuf,
-    pub writer_settings: WriterSettings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -103,7 +75,7 @@ pub enum RolloutReporter {
 }
 
 pub struct Resources {
-    pub artifacts_settings: Option<ArtifactSettings2>,
+    pub artifacts_settings: Option<ArtifactSettings>,
     pub log_progress: bool,
     pub rollout_reporter: RolloutReporter,
     pub on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,

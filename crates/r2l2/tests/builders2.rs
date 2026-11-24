@@ -62,3 +62,45 @@ fn a2c_runs_on_both_backends() {
     candle.train().unwrap();
     builder().with_burn().build().unwrap().train().unwrap();
 }
+
+#[test]
+fn builders_write_the_same_loadable_run_layout() {
+    let parent = tempfile::tempdir().unwrap();
+    let first = parent.path().join("builders");
+    let second = parent.path().join("builders2");
+
+    r2l2::PPOBuilder::new(support::environment, 1)
+        .unwrap()
+        .with_training_artifacts(r2l2::TrainingArtifactsConfig::new(&first))
+        .with_rollout_steps(4)
+        .with_sample_size(4)
+        .with_training_limit(TrainingLimit::rollouts(1))
+        .build()
+        .unwrap()
+        .into_algorithm()
+        .train()
+        .unwrap();
+    PPOBuilder::new(support::environment, 1)
+        .unwrap()
+        .with_burn()
+        .with_observation_normalizer(r2l2::normalizer::NormalizerConfig::Enabled {
+            clip: Some(5.0),
+        })
+        .with_training_artifacts(r2l2::TrainingArtifactsConfig::new(&second))
+        .with_rollout_steps(4)
+        .with_sample_size(4)
+        .with_training_limit(TrainingLimit::rollouts(1))
+        .build()
+        .unwrap()
+        .train()
+        .unwrap();
+
+    for path in [first, second] {
+        assert!(path.join("spec.yaml").is_file());
+        assert!(path.join("env.yaml").is_file());
+        assert!(path.join("best_policy/score.yaml").is_file());
+        r2l2::InferencePolicy::<r2l2::VecTensor>::load(&path).unwrap();
+        assert!(path.join("timings.csv").metadata().unwrap().len() > 0);
+        assert!(path.join("evaluations.csv").metadata().unwrap().len() > 0);
+    }
+}

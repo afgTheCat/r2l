@@ -21,7 +21,7 @@ pub use policy::PolicyBuilder;
 use r2l_agents::on_policy_algorithms::{a2c::A2C, ppo::PPO};
 use r2l_core::error::Result;
 use r2l_core::{
-    env::{Env, EnvBuilder, EnvBuilderType, EnvDescription},
+    env::{Env, EnvBuilder, EnvBuilderType},
     models::ActivationFunction,
 };
 use r2l_distributions::learning_modules::burn_lm::PolicyValueLearner as BurnPolicyValueLearner;
@@ -73,6 +73,92 @@ pub struct OnPolicyConfig {
     pub sampler_configuration: SamplerBuilder,
     pub obs_normalizer: NormalizerConfig,
     pub reward_normalizer: RewardNormalizerConfig, // TODO: reward normalizer?
+}
+
+impl OnPolicyConfig {
+    fn algorithm_spec(
+        &self,
+        algorithm: crate::AlgorithmConfig,
+        backend: crate::BackendConfig,
+    ) -> crate::training2::spec::AlgorithmSpec {
+        use crate::training2::spec;
+        let params = &self.on_policy_params;
+        let policy = &self.learner_builder.policy_config;
+        spec::AlgorithmSpec {
+            agent_config: match algorithm {
+                crate::AlgorithmConfig::A2C(_) => spec::AgentConfig::A2C,
+                crate::AlgorithmConfig::PPO(c) => spec::AgentConfig::PPO(spec::PPOConfig {
+                    total_epochs: c.total_epochs,
+                    clip_range_schedule: c.clip_range_schedule,
+                    target_kl: c.target_kl,
+                }),
+            },
+            backend: match backend {
+                crate::BackendConfig::Candle(device) => spec::BackendConfig::Candle(device),
+                crate::BackendConfig::Burn(backend) => spec::BackendConfig::Burn(backend),
+            },
+            seed: self.seed,
+            on_policy_learning_limit: match self.hook_config.training_limit {
+                TrainingLimit::RolloutBound { total_rollouts } => {
+                    spec::OnPolicyLearningLimit::RolloutBound { total_rollouts }
+                }
+                TrainingLimit::TotalStepBound { total_steps } => {
+                    spec::OnPolicyLearningLimit::TotalStepBound { total_steps }
+                }
+            },
+            sampler_rollout_mode: match self.sampler_configuration.rollout_mode {
+                RolloutMode::EpisodeBound { n_episodes } => {
+                    spec::SamplerRolloutMode::EpisodeBound { n_episodes }
+                }
+                RolloutMode::StepBound { n_steps } => {
+                    spec::SamplerRolloutMode::StepBound { n_steps }
+                }
+            },
+            sampler_execution_mode: self.sampler_configuration.execution_mode,
+            on_policy_params: spec::OnPolicyParams {
+                gamma: params.gamma,
+                lambda: params.lambda,
+                sample_size: params.sample_size,
+            },
+            avg_reward_threshold: self.hook_config.avg_reward_threshold,
+            learner_config: spec::LearnerConfig {
+                policy_config: spec::PolicyBuilder {
+                    network: policy.network.clone(),
+                    sde: policy.sde,
+                    log_std_init: policy.log_std_init,
+                },
+                value_network: self.learner_builder.value_network.clone(),
+                optimizer: match self.learner_builder.optimizer.clone() {
+                    OptimizerConfig::Joint(c) => spec::OptimizerConfig::Joint(c),
+                    OptimizerConfig::Split { policy, value } => {
+                        spec::OptimizerConfig::Split { policy, value }
+                    }
+                },
+            },
+            learning_hook_config: spec::LearningHookConfig {
+                normalize_advantage: self.learning_hook.normalize_advantage,
+                entropy_coeff: self.learning_hook.entropy_coeff,
+                vf_coeff: self.learning_hook.vf_coeff,
+            },
+            obs_normalizer_config: match self.obs_normalizer {
+                NormalizerConfig::Disabled => spec::NormalizerConfig::Disabled,
+                NormalizerConfig::Enabled { clip } => spec::NormalizerConfig::Enabled { clip },
+            },
+            reward_normalizer_config: match self.reward_normalizer {
+                RewardNormalizerConfig::Disabled => spec::RewardNormalizerConfig::Disabled,
+                RewardNormalizerConfig::Enabled { gamma, clip_reward } => {
+                    spec::RewardNormalizerConfig::Enabled { gamma, clip_reward }
+                }
+            },
+            evaluation_settings: self.hook_config.training_artifacts.as_ref().map(|c| {
+                spec::EvaluationSettings {
+                    rollouts_per_evaluation: c.evaluation_settings.rollouts_per_evaluation,
+                    episodes_per_evaluation: c.evaluation_settings.episodes_per_evaluation,
+                    evaluation_execution_mode: c.evaluation_settings.evaluation_execution_mode,
+                }
+            }),
+        }
+    }
 }
 
 /// Configures and builds a complete PPO or A2C training algorithm.
@@ -599,19 +685,16 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
             env_builder,
         } = self;
         let description = env_builder.env_description()?;
-        let mut saved_config = config.clone();
-        saved_config.seed = None;
-        let construction = crate::training::Construction {
-            recipe: crate::OnPolicyRecipe {
-                algo: algo.clone().into(),
-                backend: backend.clone().into(),
-                config: saved_config,
-            },
-            n_envs: env_builder.num_envs(),
-            description: EnvDescription::new(
-                description.observation_space.convert()?,
-                description.action_space.convert()?,
-            ),
+        let artifacts = if let Some(settings) = &config.hook_config.training_artifacts {
+            let spec = config.algorithm_spec(algo.clone().into(), backend.clone().into());
+            crate::training2::artifacts::TrainingArtifacts::create(
+                &settings.output_dir,
+                &spec,
+                &description.convert()?,
+            )?
+            .into_writer(settings.into())?
+        } else {
+            Default::default()
         };
         let learner = backend.build_learner(&config.learner_builder, &description, config.seed)?;
         let agent = algo.build_agent(learner, &config, progress.clone());
@@ -625,10 +708,9 @@ impl<B: BuildLearner, A: BuildAgent<B::Learner>, E: Env> OnPolicyBuilder<A, B, E
             obs_normalizer.clone(),
             reward_normalizer,
         )?;
-        let hooks =
-            config
-                .hook_config
-                .build(&env_builder, obs_normalizer, progress, construction)?;
+        let hooks = config
+            .hook_config
+            .build(&env_builder, obs_normalizer, progress, artifacts)?;
         Ok(crate::Training::new(agent, sampler, hooks))
     }
 }
