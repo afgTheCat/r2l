@@ -1,6 +1,7 @@
 //! Construction and execution of on-policy training runs.
 
 pub mod builder;
+mod checkpoint;
 mod resources;
 pub mod spec;
 

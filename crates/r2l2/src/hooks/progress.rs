@@ -62,7 +62,7 @@ impl TrainingLimit {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct TrainingCounters {
     completed_rollouts: usize,
     steps_taken: usize,
@@ -70,7 +70,7 @@ struct TrainingCounters {
 }
 
 /// Progress and schedule shared by training and learning hooks.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TrainingProgress {
     counters: TrainingCounters,
     training_limit: TrainingLimit,

@@ -10,16 +10,23 @@ use r2l_core::{
     models::ToSafetensors,
     tensor::VecTensor,
 };
+use r2l_distributions::learning_modules::SnapshotableLearningModule;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use yaml_serde::to_string;
 
-use crate::training::spec::{AlgorithmSpec, EvaluationSettings, NormalizerConfig};
 use crate::{
-    constants::{ACTOR_FILE, EVALUATIONS_FILE, NORMALIZER_FILE},
+    TrainingProgress,
+    training::spec::{AlgorithmSpec, EvaluationSettings, NormalizerConfig},
+};
+use crate::{
     csv_artifact::CsvArtifact,
     hooks::on_policy::{evaluation::EvaluationResult, timing::TimingRecord},
     normalizer::{NormalizerSnapshot, ObsNormalizer},
 };
 
+const EVALUATIONS_FILE: &str = "evaluations.csv";
+const ACTOR_FILE: &str = "actor.safetensors";
+const NORMALIZER_FILE: &str = "normalizer.yaml";
 const BEST: &str = "best_policy";
 const SCORE: &str = "score.yaml";
 
@@ -115,24 +122,8 @@ impl TrainingArtifacts {
         &self.root
     }
 
-    pub fn into_writer(self, settings: WriterSettings) -> Result<ArtifactsWriter> {
+    pub fn into_writer(self, settings: &TrainingArtifactsConfig) -> Result<ArtifactsWriter> {
         ArtifactsWriter::open(self, settings)
-    }
-}
-
-/// Run directory and optional outputs.
-#[derive(Debug, Clone)]
-pub struct ArtifactSettings {
-    pub output_dir: PathBuf,
-    pub writer_settings: WriterSettings,
-}
-
-impl ArtifactSettings {
-    pub fn new(output_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            output_dir: output_dir.into(),
-            writer_settings: WriterSettings::default(),
-        }
     }
 }
 
@@ -217,57 +208,94 @@ impl TrainingArtifactsConfig {
     }
 }
 
-/// Outputs to enable on a new or reopened run.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WriterSettings {
-    pub write_evaluations: bool,
-    pub write_timings: bool,
-    pub save_best_policy: bool,
+struct BestPolicyWriter {
+    directory: PathBuf,
+    normalized: bool,
+    best_reward: Option<f32>,
 }
 
-impl From<&crate::TrainingArtifactsConfig> for WriterSettings {
-    fn from(config: &crate::TrainingArtifactsConfig) -> Self {
-        Self {
-            write_evaluations: config.evaluation_results,
-            write_timings: config.training_timings,
-            save_best_policy: config.inference_artifacts,
+impl BestPolicyWriter {
+    fn write(
+        &mut self,
+        score: f32,
+        actor: impl ToSafetensors,
+        normalizer: Option<ObsNormalizer>,
+    ) -> Result<()> {
+        if !score.is_finite() || self.best_reward.is_some_and(|best| score <= best) {
+            return Ok(());
         }
+        // TODO: probably redundant check!
+        if self.normalized != normalizer.is_some() {
+            return Err(Error::invalid_state(
+                "write best policy",
+                "normalizer presence disagrees with run specification",
+            ));
+        }
+        let actor_bytes = actor.to_safetensors()?;
+        let normalizer_yaml = normalizer
+            .map(|n| yaml_serde::to_string(&n.snapshot()?).map_err(Error::wrap))
+            .transpose()?;
+        fs::create_dir_all(&self.directory)?;
+        fs::write(self.directory.join(ACTOR_FILE), actor_bytes)?;
+        if let Some(yaml) = normalizer_yaml {
+            fs::write(self.directory.join(NORMALIZER_FILE), yaml)?;
+        }
+        TrainingArtifacts::write_yaml(self.directory.join(SCORE), &score)?;
+        self.best_reward = Some(score);
+        Ok(())
+    }
+}
+
+// we can make this stateful!
+struct CheckpointWriter {
+    dir: PathBuf,
+    current_idx: usize,
+}
+
+impl CheckpointWriter {
+    fn write<M: SnapshotableLearningModule>(
+        &self,
+        module: M,
+        state: TrainingProgress,
+    ) -> Result<()> {
+        let directory = self.dir.join(format!("rollout-{}", self.current_idx));
+        fs::create_dir_all(&directory)?;
+        module.save_records(&directory)?;
+        let state = to_string(&state).map_err(Error::wrap)?;
+        fs::write(directory.join("state.yaml"), state)?;
+        Ok(())
     }
 }
 
 /// A single writer for a run directory.
 #[derive(Default)]
 pub struct ArtifactsWriter {
-    best_policy: Option<PolicyOutput>,
+    checkpoint_writer: Option<CheckpointWriter>,
+    best_policy: Option<BestPolicyWriter>,
     evaluations: Option<CsvArtifact<EvaluationResult>>,
     timings: Option<CsvArtifact<TimingRecord>>,
 }
 
-struct PolicyOutput {
-    directory: PathBuf,
-    normalized: bool,
-    best_reward: Option<f32>,
-}
-
 impl ArtifactsWriter {
-    fn open(run: TrainingArtifacts, settings: WriterSettings) -> Result<Self> {
-        let best_policy = settings.save_best_policy.then(|| PolicyOutput {
+    fn open(run: TrainingArtifacts, settings: &TrainingArtifactsConfig) -> Result<Self> {
+        let best_policy = settings.inference_artifacts.then(|| BestPolicyWriter {
             directory: run.root.join(BEST),
             normalized: run.spec.obs_normalizer_config.enabled(),
             best_reward: run.best_policy.map(|policy| policy.best_reward),
         });
         let evaluations = settings
-            .write_evaluations
+            .evaluation_results
             .then(|| CsvArtifact::open(&run.root.join(EVALUATIONS_FILE)))
             .transpose()?;
         let timings = settings
-            .write_timings
+            .training_timings
             .then(|| CsvArtifact::open(&run.root.join("timings.csv")))
             .transpose()?;
         Ok(Self {
             best_policy,
             evaluations,
             timings,
+            checkpoint_writer: None,
         })
     }
 
@@ -299,29 +327,9 @@ impl ArtifactsWriter {
             csv.write(&record)?;
         }
         let score = record.avg_reward();
-        let Some(output) = &mut self.best_policy else {
-            return Ok(());
+        if let Some(output) = &mut self.best_policy {
+            output.write(score, actor, normalizer)?;
         };
-        if !score.is_finite() || output.best_reward.is_some_and(|best| score <= best) {
-            return Ok(());
-        }
-        if output.normalized != normalizer.is_some() {
-            return Err(Error::invalid_state(
-                "write best policy",
-                "normalizer presence disagrees with run specification",
-            ));
-        }
-        let actor_bytes = actor.to_safetensors()?;
-        let normalizer_yaml = normalizer
-            .map(|n| yaml_serde::to_string(&n.snapshot()?).map_err(Error::wrap))
-            .transpose()?;
-        fs::create_dir_all(&output.directory)?;
-        fs::write(output.directory.join(ACTOR_FILE), actor_bytes)?;
-        if let Some(yaml) = normalizer_yaml {
-            fs::write(output.directory.join(NORMALIZER_FILE), yaml)?;
-        }
-        TrainingArtifacts::write_yaml(output.directory.join(SCORE), &score)?;
-        output.best_reward = Some(score);
         Ok(())
     }
 }

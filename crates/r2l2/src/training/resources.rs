@@ -1,8 +1,6 @@
 use std::sync::mpsc::Sender;
 
-use crate::{
-    A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats, artifacts::ArtifactSettings,
-};
+use crate::{A2CRolloutStats, OnPolicyControlEndpoint, PPORolloutStats, TrainingArtifactsConfig};
 
 pub(super) enum RolloutReporter {
     PPO(Option<Sender<PPORolloutStats>>),
@@ -10,7 +8,7 @@ pub(super) enum RolloutReporter {
 }
 
 pub(super) struct Resources {
-    pub artifacts_settings: Option<ArtifactSettings>,
+    pub artifacts_settings: Option<TrainingArtifactsConfig>,
     pub log_progress: bool,
     pub rollout_reporter: RolloutReporter,
     pub on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,

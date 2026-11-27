@@ -8,7 +8,6 @@ pub use r2l_core::on_policy::algorithm::{
 };
 pub mod artifacts;
 pub mod backend;
-mod constants;
 mod csv_artifact;
 mod hooks;
 pub mod inference;
@@ -18,7 +17,7 @@ mod optimizer;
 mod sampler;
 pub mod training;
 
-pub use artifacts::{ArtifactSettings, TrainingArtifacts, TrainingArtifactsConfig, WriterSettings};
+pub use artifacts::{TrainingArtifacts, TrainingArtifactsConfig};
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDeviceConfig};
 pub use hooks::learning::stats::{A2CMinibatchStats, A2CRolloutStats};
 pub use hooks::learning::stats::{PPOMinibatchStats, PPORolloutStats};

@@ -17,7 +17,7 @@ pub use super::spec::AlgorithmSpec;
 use super::spec::{self, AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerRolloutMode};
 use crate::{
     A2CRolloutStats, PPORolloutStats,
-    artifacts::{ArtifactSettings, ArtifactsWriter, TrainingArtifacts},
+    artifacts::{ArtifactsWriter, TrainingArtifacts},
 };
 use crate::{
     BurnBackendConfig, CandleDeviceConfig, ClipRangeSchedule, EnvBuilder, GradientClippingConfig,
@@ -63,7 +63,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
             &self.spec,
             &description.convert()?,
         )?;
-        artifacts.into_writer(artifact_settings.writer_settings)
+        artifacts.into_writer(artifact_settings)
     }
 
     fn build_evaluator(
@@ -191,14 +191,14 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
     ) -> Self {
         let config = config.into();
         self.spec.evaluation_settings = config.as_ref().map(|c| c.evaluation_settings.clone());
-        self.with_artifact_settings(config.map(|c| ArtifactSettings {
-            writer_settings: (&c).into(),
-            output_dir: c.output_dir,
-        }))
+        self.with_artifact_settings(config)
     }
 
     /// Selects the run directory and optional outputs, preserving the evaluation schedule.
-    pub fn with_artifact_settings(mut self, settings: impl Into<Option<ArtifactSettings>>) -> Self {
+    pub fn with_artifact_settings(
+        mut self,
+        settings: impl Into<Option<TrainingArtifactsConfig>>,
+    ) -> Self {
         self.resources.artifacts_settings = settings.into();
         self
     }

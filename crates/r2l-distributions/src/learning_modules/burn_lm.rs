@@ -26,8 +26,9 @@ use burn::{
     module::{Module, ModuleDisplay, Param},
     optim::{AdamWConfig, GradientsParams, ModuleOptimizer, OptimizerRecord},
     store::ModuleRecord,
-    tensor::{Bytes, DType, Tensor},
+    tensor::{Bytes, Tensor},
 };
+use burn_pack::DType::U8;
 use r2l_core::{
     error::{Error, Result},
     models::{ActivationFunction, Learner},
@@ -288,31 +289,27 @@ impl PolicyValueLearnerSnapshot {
     pub fn to_file(self, file: PathBuf) -> Result<()> {
         let model = self.model.into_bytes().map_err(Error::wrap)?;
         match self.optimizer {
-            OptimizerKind::Joint { optimizer, lr } => Self::save_records(
-                file,
-                [
-                    ("model", model),
-                    ("optimizer", optimizer.into_bytes().map_err(Error::wrap)?),
-                ],
-                [("lr", lr)],
-            ),
+            OptimizerKind::Joint { optimizer, lr } => {
+                let optimizer = optimizer.into_bytes().map_err(Error::wrap)?;
+                let records = [("model", model), ("optimizer", optimizer)];
+                Self::save_records(file, records, [("lr", lr)])
+            }
             OptimizerKind::Split {
                 policy,
                 policy_lr,
                 value,
                 value_lr,
-            } => Self::save_records(
-                file,
-                [
+            } => {
+                let policy = policy.into_bytes().map_err(Error::wrap)?;
+                let value = value.into_bytes().map_err(Error::wrap)?;
+                let records = [
                     ("model", model),
-                    (
-                        "policy_optimizer",
-                        policy.into_bytes().map_err(Error::wrap)?,
-                    ),
-                    ("value_optimizer", value.into_bytes().map_err(Error::wrap)?),
-                ],
-                [("policy_lr", policy_lr), ("value_lr", value_lr)],
-            ),
+                    ("policy_optimizer", policy),
+                    ("value_optimizer", value),
+                ];
+                let learning_rates = [("policy_lr", policy_lr), ("value_lr", value_lr)];
+                Self::save_records(file, records, learning_rates)
+            }
         }
     }
 
@@ -322,18 +319,15 @@ impl PolicyValueLearnerSnapshot {
         records: [(&str, Bytes); N],
         learning_rates: [(&str, f64); L],
     ) -> Result<()> {
-        let tensors = records
-            .into_iter()
-            .map(|(name, bytes)| {
-                let shape = [bytes.len()];
-                burn_pack::Tensor::new(name.into(), DType::U8, shape, None, bytes)
-            })
-            .collect();
-        let writer = learning_rates
-            .into_iter()
-            .fold(burn_pack::Writer::new(tensors), |writer, (name, lr)| {
-                writer.with_scalar(name, burn_pack::Scalar::Float(lr))
-            });
+        let mut tensors = Vec::with_capacity(records.len());
+        for (name, bytes) in records.into_iter() {
+            let shape = [bytes.len()];
+            tensors.push(burn_pack::Tensor::new(name.into(), U8, shape, None, bytes));
+        }
+        let mut writer = burn_pack::Writer::new(tensors);
+        for (name, lr) in learning_rates.into_iter() {
+            writer = writer.with_scalar(name, burn_pack::Scalar::Float(lr));
+        }
         writer.write_to_file(file).map_err(Error::wrap)
     }
 }
