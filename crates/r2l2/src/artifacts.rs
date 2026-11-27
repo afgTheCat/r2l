@@ -332,4 +332,15 @@ impl ArtifactsWriter {
         };
         Ok(())
     }
+
+    pub(crate) fn write_checkpoint<M: SnapshotableLearningModule>(
+        &mut self,
+        module: M,
+        state: TrainingProgress,
+    ) -> Result<()> {
+        if let Some(checkpoint_writer) = self.checkpoint_writer.as_mut() {
+            checkpoint_writer.write(module, state)?;
+        }
+        Ok(())
+    }
 }
