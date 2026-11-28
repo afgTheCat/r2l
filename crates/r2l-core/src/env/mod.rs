@@ -169,6 +169,10 @@ impl<T: R2lTensor> EnvDescription<T> {
     }
 
     /// Converts both spaces to another tensor type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either space contains tensor data that cannot be converted to `U`.
     pub fn convert<U: R2lTensor>(&self) -> Result<EnvDescription<U>, Error> {
         Ok(EnvDescription::new(
             self.observation_space.convert()?,

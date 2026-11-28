@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::{Pos2, Rect, UiBuilder};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
-use r2l::sampler::SamplerExecutionMode;
+use r2l::SamplerExecutionMode;
 use r2l::{GradientClippingConfig, PPOBuilder, PPORolloutStats, TrainingLimit};
 use r2l_examples::EventBox;
 
@@ -124,8 +124,7 @@ fn train_ppo(
         .with_execution_mode(SamplerExecutionMode::SingleThreaded)
         .with_clip_range(clip_range)
         .with_training_limit(TrainingLimit::rollouts(total_rollouts));
-    let mut ppo = ppo_builder.build()?;
-    ppo.runtime.agent.hooks.set_rollout_reporter(Some(tx));
+    let mut ppo = ppo_builder.with_rollout_reporter(tx).build()?;
     ppo.train()?;
     Ok(())
 }

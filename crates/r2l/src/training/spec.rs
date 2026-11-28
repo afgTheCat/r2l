@@ -44,18 +44,37 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+/// Stopping condition for an on-policy training run.
 pub enum OnPolicyLearningLimit {
-    RolloutBound { total_rollouts: NonZeroUsize },
-    TotalStepBound { total_steps: NonZeroUsize },
+    /// Stop after a fixed number of rollout collections.
+    RolloutBound {
+        /// Number of completed collections across the training run.
+        total_rollouts: NonZeroUsize,
+    },
+    /// Stop when the sampled transition count reaches or exceeds the limit.
+    TotalStepBound {
+        /// Minimum number of transitions summed across training environments.
+        total_steps: NonZeroUsize,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+/// Amount of experience each environment collects in one rollout.
 pub enum SamplerRolloutMode {
-    EpisodeBound { n_episodes: NonZeroUsize },
-    StepBound { n_steps: NonZeroUsize },
+    /// Collect complete episodes.
+    EpisodeBound {
+        /// Number of episodes per environment.
+        n_episodes: NonZeroUsize,
+    },
+    /// Collect a fixed number of transitions.
+    StepBound {
+        /// Number of transitions per environment.
+        n_steps: NonZeroUsize,
+    },
 }
 
 impl SamplerRolloutMode {
+    /// Returns the collection bound used by the rollout sampler.
     pub fn to_legacy_mode(&self) -> RolloutMode {
         match *self {
             Self::StepBound { n_steps } => RolloutMode::StepBound { n_steps },
@@ -65,17 +84,26 @@ impl SamplerRolloutMode {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Discounting and minibatch settings shared by PPO and A2C.
 pub struct OnPolicyParams {
+    /// Discount factor applied to future rewards.
     pub gamma: f32,
+    /// Trace decay for generalized advantage estimation.
     pub lambda: f32,
+    /// Number of sampled transitions per training minibatch.
     pub sample_size: NonZeroUsize,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Choice of joint or independent policy and value optimizers.
 pub enum OptimizerConfig {
+    /// Update both networks with one optimizer.
     Joint(AdamWConfig),
+    /// Maintain separate optimizer settings and state for each network.
     Split {
+        /// Optimizer for the policy parameters.
         policy: AdamWConfig,
+        /// Optimizer for the value network.
         value: AdamWConfig,
     },
 }
@@ -106,9 +134,13 @@ impl OptimizerConfig {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Architecture and exploration settings used to construct an actor.
 pub struct PolicyBuilder {
+    /// Network that maps observations to action-distribution parameters.
     pub network: NetworkConfig,
+    /// Initial log standard deviation for Gaussian actions.
     pub log_std_init: f32,
+    /// State-dependent exploration settings for continuous actions.
     pub sde: SdeConfig,
 }
 
@@ -124,6 +156,21 @@ impl PolicyBuilder {
         }
     }
 
+    /// Builds a Burn policy for the environment’s action space.
+    ///
+    /// # Arguments
+    ///
+    /// * `description` - Observation and action spaces used to size the networks and select the policy distribution.
+    /// * `device` - Device on which to allocate the policy parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the network or distribution cannot be built for the supplied spaces.
+    /// State-dependent exploration requires a continuous box action space.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a network used for state-dependent exploration does not expose its feature width.
     pub fn build_burn<T: R2lTensor>(
         &self,
         description: &EnvDescription<T>,
@@ -223,20 +270,35 @@ impl PolicyBuilder {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Policy, critic, and optimizer settings used to construct the learner.
 pub struct LearnerConfig {
+    /// Architecture and exploration settings for the actor.
     pub policy_config: PolicyBuilder,
+    /// Network used to estimate state values.
     pub value_network: NetworkConfig,
+    /// Optimizer configuration for the policy and value parameters.
     pub optimizer: OptimizerConfig,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Loss settings applied during on-policy updates.
 pub struct LearningHookConfig {
+    /// Whether to standardize advantages before computing policy loss.
     pub normalize_advantage: bool,
+    /// Weight given to the policy entropy bonus.
     pub entropy_coeff: f32,
+    /// Multiplier applied to the value loss.
     pub vf_coeff: f32,
 }
 
 impl LearningHookConfig {
+    /// Constructs the learning hook and its learning-rate schedules.
+    ///
+    /// # Arguments
+    ///
+    /// * `algorithm` - Algorithm-specific hook settings, including rollout reporting.
+    /// * `optimizer` - Supplies the learning-rate schedules for the actor and critic.
+    /// * `progress` - Shared training counters used to evaluate the schedules.
     pub fn build<A>(
         &self,
         algorithm: A,
@@ -258,21 +320,31 @@ impl LearningHookConfig {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
+/// Observation normalization settings stored in the training specification.
 pub enum NormalizerConfig {
     #[default]
+    /// Pass raw observations to the learner.
     Disabled,
+    /// Standardize observations using running mean and variance.
     Enabled {
+        /// Optional absolute clipping bound applied after standardization.
         clip: Option<f32>,
     },
 }
 
 impl NormalizerConfig {
+    /// Returns whether the sampler normalizes observations.
     pub fn enabled(&self) -> bool {
         matches!(self, Self::Enabled { .. })
     }
 }
 
 impl NormalizerConfig {
+    /// Creates an observation normalizer that updates its running statistics, or returns `None` when disabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `shape` - Shape of one observation, excluding the batch dimension.
     pub fn build(&self, shape: Shape) -> Option<ObsNormalizer> {
         match self {
             NormalizerConfig::Disabled => None,
@@ -284,9 +356,17 @@ impl NormalizerConfig {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Reward normalization settings stored in the training specification.
 pub enum RewardNormalizerConfig {
+    /// Keep environment rewards unchanged.
     Disabled,
-    Enabled { gamma: f32, clip_reward: f32 },
+    /// Scale rewards by the running standard deviation of discounted returns.
+    Enabled {
+        /// Discount factor used to accumulate returns.
+        gamma: f32,
+        /// Absolute clipping bound for normalized rewards.
+        clip_reward: f32,
+    },
 }
 
 impl RewardNormalizerConfig {
@@ -301,28 +381,42 @@ impl RewardNormalizerConfig {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// PPO-specific settings for repeated updates on a rollout.
 pub struct PPOConfig {
+    /// Maximum number of epochs over each rollout.
     pub total_epochs: NonZeroUsize,
+    /// Schedule for the policy probability-ratio clipping range.
     pub clip_range_schedule: ClipRangeSchedule,
+    /// Optional target for KL-based early stopping within a rollout.
     pub target_kl: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// On-policy update rule selected for training.
 pub enum AgentConfig {
+    /// Proximal policy optimization with its epoch and clipping settings.
     PPO(PPOConfig),
+    /// Advantage actor-critic.
     A2C,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+/// Tensor backend used to construct the learner.
 pub enum BackendConfig {
+    /// Run with Candle on the configured device.
     Candle(CandleDeviceConfig),
+    /// Run with the configured Burn backend.
     Burn(BurnBackendConfig),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Schedule and collection settings for evaluating the current actor.
 pub struct EvaluationSettings {
+    /// Completed episodes collected per evaluation environment in one pass.
     pub episodes_per_evaluation: NonZeroUsize,
+    /// How the evaluation environments are stepped.
     pub evaluation_execution_mode: SamplerExecutionMode,
+    /// Number of training rollouts between scheduled evaluations.
     pub rollouts_per_evaluation: NonZeroUsize,
 }
 
@@ -389,23 +483,46 @@ impl EvaluationSettings {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+/// Serializable settings for reconstructing an on-policy training run.
 pub struct AlgorithmSpec {
+    /// Training budget expressed in rollouts or total sampled steps.
     pub on_policy_learning_limit: OnPolicyLearningLimit,
+    /// Collection bound applied to each environment per rollout.
     pub sampler_rollout_mode: SamplerRolloutMode,
+    /// Discount, advantage estimation, and minibatch settings.
     pub on_policy_params: OnPolicyParams,
+    /// Stop when the mean evaluation reward reaches or exceeds this value.
     pub avg_reward_threshold: Option<f32>,
+    /// Advantage normalization and loss coefficients.
     pub learning_hook_config: LearningHookConfig,
+    /// Architecture and optimizer settings for the actor and critic.
     pub learner_config: LearnerConfig,
+    /// How the training environments are stepped.
     pub sampler_execution_mode: SamplerExecutionMode,
+    /// Whether to normalize observations and how to clip them.
     pub obs_normalizer_config: NormalizerConfig,
+    /// Whether and how the sampler normalizes rewards.
     pub reward_normalizer_config: RewardNormalizerConfig,
+    /// Backend on which to construct the learner.
     pub backend: BackendConfig,
+    /// Learning algorithm and its algorithm-specific settings.
     pub agent_config: AgentConfig,
+    /// Optional seed for initializing the training random number generators.
     pub seed: Option<u64>,
+    /// Optional evaluation schedule. Enabled evaluations use their defaults when omitted.
     pub evaluation_settings: Option<EvaluationSettings>,
 }
 
 impl AlgorithmSpec {
+    /// Constructs a fresh Burn learner from the network and optimizer settings.
+    ///
+    /// # Arguments
+    ///
+    /// * `description` - Observation and action spaces used to size the networks and select the policy distribution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if backend seeding or network or policy construction fails.
     pub fn build_burn_learner<T: R2lTensor>(
         &self,
         description: &EnvDescription<T>,
@@ -486,6 +603,15 @@ impl AlgorithmSpec {
         CandlePolicyValueLearner::new(policy, value, optimizer, device.clone())
     }
 
+    /// Constructs a fresh learner on the configured Candle device.
+    ///
+    /// # Arguments
+    ///
+    /// * `description` - Observation and action spaces used to size the networks and select the policy distribution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the spec selects Burn or if device or learner construction fails.
     pub fn try_candle_learner<T: R2lTensor>(
         &self,
         description: &EnvDescription<T>,
@@ -500,6 +626,15 @@ impl AlgorithmSpec {
         }
     }
 
+    /// Constructs a fresh learner when the configured backend is Burn.
+    ///
+    /// # Arguments
+    ///
+    /// * `description` - Observation and action spaces used to size the networks and select the policy distribution.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the spec selects Candle or if Burn learner construction fails.
     pub fn try_burn_learner<T: R2lTensor>(
         &self,
         description: &EnvDescription<T>,
@@ -510,6 +645,18 @@ impl AlgorithmSpec {
         }
     }
 
+    /// Assembles a PPO agent around an existing learner.
+    ///
+    /// # Arguments
+    ///
+    /// * `lm` - Learner containing the policy, value network, and optimizer.
+    /// * `progress` - Shared counters used for learning schedules and rollout reporting.
+    /// * `log_progress` - Whether to print rollout statistics.
+    /// * `reporter` - Optional channel that receives PPO rollout statistics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the specification selects A2C.
     pub fn ppo_algorithm<LM: OnPolicyLearner>(
         &mut self,
         lm: LM,

@@ -20,7 +20,7 @@ cargo run -p r2l-examples --example ppo
 ```
 
 The important pieces are `with_training_artifacts`, which writes
-`actor.safetensors`, `inference.yaml`, and metrics files, and
+`best_policy/actor.safetensors`, `spec.yaml`, `env.yaml`, and metrics files, and
 `InferenceRunner::load_from_env`, which rebuilds the inference runner from those
 saved files.
 

@@ -7,7 +7,8 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-crossbeam = { workspace = true }
+command_barrier = { path = "../../../command_barrier" }
+tempfile = "3"
 r2l-gym = { workspace = true, optional = true }
 r2l-core = { workspace = true }
 r2l-agents = { workspace = true }
@@ -15,9 +16,7 @@ candle-core = { workspace = true }
 candle-nn = { workspace = true }
 burn = { workspace = true }
 r2l-distributions = { workspace = true }
-rand = "0.10.3"
-derive_more = "2.1.1"
-bimodal-array = { workspace = true }
+bimodal-array = { path = "../../../bimodal-array" }
 serde = { workspace = true, features = ["rc"] }
 yaml_serde = { workspace = true } 
 itertools = { workspace = true }
@@ -39,3 +38,7 @@ features = ["gym"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "cartpole_resume"
+required-features = ["gym"]

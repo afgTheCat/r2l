@@ -1,15 +1,8 @@
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use r2l_core::error::Error;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{
-    constants::TRAINING_TIMINGS_FILE, csv_artifact::CsvArtifact,
-    hooks::progress::SharedTrainingProgress,
-};
+use crate::hooks::progress::SharedTrainingProgress;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Phase {
@@ -33,23 +26,23 @@ impl RecordedPhase {
 }
 
 #[derive(Default)]
-struct TrainingLoopTimings {
-    collection: Duration,
-    training: Duration,
-    evaluation: Duration,
+pub struct TrainingLoopTimings {
+    pub collection: Duration,
+    pub training: Duration,
+    pub evaluation: Duration,
 }
 
-#[derive(Serialize, Deserialize)]
-struct TimingRecord {
-    rollout: usize,
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TimingRecord {
+    pub rollout: usize,
     #[serde(serialize_with = "TimingRecord::serialize_milliseconds")]
-    collect_ms: f64,
+    pub collect_ms: f64,
     #[serde(serialize_with = "TimingRecord::serialize_milliseconds")]
-    learn_ms: f64,
+    pub learn_ms: f64,
     #[serde(serialize_with = "TimingRecord::serialize_milliseconds")]
-    evaluate_ms: f64,
+    pub evaluate_ms: f64,
     #[serde(serialize_with = "TimingRecord::serialize_milliseconds")]
-    total_ms: f64,
+    pub total_ms: f64,
 }
 
 impl TimingRecord {
@@ -66,11 +59,10 @@ impl TimingRecord {
 }
 
 pub(crate) struct EnabledTimingRecorder {
-    file: CsvArtifact<TimingRecord>,
     progress: SharedTrainingProgress,
-    timings: TrainingLoopTimings,
+    pub timings: TrainingLoopTimings,
     phase_recorder: Option<RecordedPhase>,
-    training_started: Instant,
+    pub training_started: Instant,
 }
 
 impl EnabledTimingRecorder {
@@ -90,16 +82,16 @@ impl EnabledTimingRecorder {
         self.phase_recorder = Some(RecordedPhase::new(phase));
     }
 
-    fn flush(&mut self) -> Result<(), Error> {
+    fn get_timing_records(&mut self) -> TimingRecord {
         let completed_rollouts = self.progress.borrow().completed_rollouts();
         let timings = std::mem::take(&mut self.timings);
-        self.file.write(&TimingRecord {
+        TimingRecord {
             rollout: completed_rollouts,
             collect_ms: timings.collection.as_secs_f64() * 1000.0,
             learn_ms: timings.training.as_secs_f64() * 1000.0,
             evaluate_ms: timings.evaluation.as_secs_f64() * 1000.0,
             total_ms: self.training_started.elapsed().as_secs_f64() * 1000.0,
-        })
+        }
     }
 }
 
@@ -113,29 +105,13 @@ impl TimingRecorder {
         Self::Disabled
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
-        matches!(self, Self::Enabled(..))
-    }
-
-    /// Creates a CSV recorder for training phase durations.
-    ///
-    /// # Arguments
-    ///
-    /// * `output_dir` - Directory in which the timings CSV is created.
-    /// * `progress` - Training progress used to label each timings row.
-    pub(crate) fn create(
-        output_dir: &Path,
-        progress: SharedTrainingProgress,
-    ) -> Result<Self, Error> {
-        std::fs::create_dir_all(output_dir)?;
-        let file = CsvArtifact::open(&output_dir.join(TRAINING_TIMINGS_FILE))?;
-        Ok(Self::Enabled(Box::new(EnabledTimingRecorder {
-            file,
+    pub(crate) fn create(progress: SharedTrainingProgress) -> Self {
+        Self::Enabled(Box::new(EnabledTimingRecorder {
             progress,
             timings: TrainingLoopTimings::default(),
             phase_recorder: None,
             training_started: Instant::now(),
-        })))
+        }))
     }
 
     pub(super) fn init(&mut self) {
@@ -161,10 +137,10 @@ impl TimingRecorder {
         }
     }
 
-    pub(super) fn flush(&mut self) -> Result<(), Error> {
+    pub(super) fn get_timing_records(&mut self) -> Option<TimingRecord> {
         match self {
-            Self::Disabled => Ok(()),
-            Self::Enabled(enabled) => enabled.flush(),
+            Self::Disabled => None,
+            Self::Enabled(enabled) => Some(enabled.get_timing_records()),
         }
     }
 }

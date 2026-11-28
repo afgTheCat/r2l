@@ -78,7 +78,9 @@ def sampled_steps(
             return np.asarray(data["timesteps"][:count])
 
     environment_config = config[environment]
-    steps_per_rollout = environment_config["n_envs"] * environment_config["n_steps"]
+    spec = environment_config["spec"]
+    steps_per_rollout = (int(environment_config["n_envs"]) * int(spec["sampler_rollout_mode"]["n_steps"])
+                         * int(spec["evaluation_settings"]["rollouts_per_evaluation"]))
     return np.arange(1, count + 1) * steps_per_rollout
 
 
@@ -106,7 +108,7 @@ def plot_environment(axis, environment: str, config: dict[str, dict]):
 
 def main() -> None:
     with CONFIG.open() as file:
-        config = yaml.safe_load(file)
+        config = yaml.load(file, Loader=yaml.BaseLoader)
 
     GALLERY_OUTPUT.mkdir(parents=True, exist_ok=True)
     for environment in ENVIRONMENTS:

@@ -4,7 +4,6 @@ use burn::{
     grad_clipping::GradientClippingConfig as BurnClipping, optim::AdamWConfig as BurnAdamW,
 };
 use candle_nn::ParamsAdamW;
-use r2l_distributions::learning_modules::burn_lm::PolicyValueOptimizer;
 use serde::{Deserialize, Serialize};
 
 /// Gradient clipping applied by an optimizer before each parameter update.
@@ -20,7 +19,8 @@ pub enum GradientClippingConfig {
 }
 
 impl GradientClippingConfig {
-    pub(super) fn max_norm(self) -> Option<f32> {
+    /// Returns the maximum gradient norm when clipping is enabled.
+    pub fn max_norm(self) -> Option<f32> {
         match self {
             Self::Disabled => None,
             Self::Norm(max_norm) => Some(max_norm),
@@ -85,7 +85,8 @@ impl Default for AdamWConfig {
 }
 
 impl AdamWConfig {
-    pub(super) fn candle_params(&self) -> ParamsAdamW {
+    /// Builds Candle optimizer parameters using the initial scheduled learning rate.
+    pub fn candle_params(&self) -> ParamsAdamW {
         ParamsAdamW {
             lr: self.learning_rate.value(1.0),
             beta1: self.beta1,
@@ -95,55 +96,13 @@ impl AdamWConfig {
         }
     }
 
-    pub(super) fn burn_config(&self) -> BurnAdamW {
+    /// Builds Burn optimizer parameters, including the configured gradient clipping.
+    pub fn burn_config(&self) -> BurnAdamW {
         BurnAdamW::new()
             .with_beta_1(self.beta1 as f32)
             .with_beta_2(self.beta2 as f32)
             .with_epsilon(self.eps as f32)
             .with_weight_decay(self.weight_decay as f32)
             .with_grad_clipping(self.gradient_clipping.max_norm().map(BurnClipping::Norm))
-    }
-}
-
-/// Optimizer arrangement for the policy and value networks.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum OptimizerConfig {
-    /// One optimizer updates both networks using the same settings.
-    Joint(AdamWConfig),
-    /// Independent optimizers, each with its own schedule and clipping.
-    Split {
-        /// Configuration for the policy optimizer.
-        policy: AdamWConfig,
-        /// Configuration for the value optimizer.
-        value: AdamWConfig,
-    },
-}
-
-impl Default for OptimizerConfig {
-    fn default() -> Self {
-        Self::Joint(AdamWConfig::default())
-    }
-}
-
-impl OptimizerConfig {
-    pub(super) fn for_each_mut(&mut self, mut update: impl FnMut(&mut AdamWConfig)) {
-        match self {
-            Self::Joint(config) => update(config),
-            Self::Split { policy, value } => {
-                update(policy);
-                update(value);
-            }
-        }
-    }
-
-    pub(super) fn learning_rate_schedules(&self) -> (LearningRateSchedule, LearningRateSchedule) {
-        match self {
-            Self::Joint(config) => (config.learning_rate, config.learning_rate),
-            Self::Split { policy, value } => (policy.learning_rate, value.learning_rate),
-        }
-    }
-
-    pub fn from_policy_value_optimizer(pvo: &PolicyValueOptimizer) -> Self {
-        todo!()
     }
 }

@@ -1,22 +1,20 @@
 //! Submits benchmark tasks to Google Batch.
 
 mod gcloud;
-mod rl_zoo;
 
 use std::{
     collections::BTreeMap,
     env::var,
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, bail, ensure};
-use r2l::{BackendConfig, BurnBackendConfig, CandleDevice};
-use r2l_benchmark_task::BenchmarkTask;
-use rl_zoo::RlZooEnvironmentConfig;
-use yaml_serde::Value;
+use r2l::{AlgorithmSpec, BackendConfig, BurnBackendConfig, CandleDeviceConfig};
+use r2l_benchmark_task::{BenchmarkTask, R2lTask};
+use serde::Deserialize;
 
 use crate::gcloud::{
     AllocationPolicy, BatchJob, ComputeResource, Container, Disk, Environment, InstancePolicy,
@@ -30,69 +28,29 @@ const RESULTS_MOUNT_PATH: &str = "/mnt/disks/r2l-results";
 const BOOT_DISK_TYPE: &str = "hyperdisk-balanced";
 const MAX_RETRY_COUNT: u32 = 2;
 const TASK_ENV_VAR: &str = "R2L_TASK";
-const UNSUPPORTED_ENVIRONMENTS: [&str; 2] = ["MinitaurBulletEnv-v0", "MinitaurBulletDuckEnv-v0"];
-
-fn uses_flat_obs_wrapper(value: &Value) -> bool {
-    match value {
-        Value::String(wrapper) => wrapper.ends_with("FlatObsWrapper"),
-        Value::Sequence(wrappers) => wrappers.iter().any(uses_flat_obs_wrapper),
-        _ => false,
-    }
-}
-
-fn should_skip_environment(env_name: &str, value: &Value) -> bool {
-    UNSUPPORTED_ENVIRONMENTS.contains(&env_name)
-        || value.get("env_wrapper").is_some_and(uses_flat_obs_wrapper)
-}
-
-struct ZooConfig {
-    supported_envs: BTreeMap<String, RlZooEnvironmentConfig>,
-}
-
-impl ZooConfig {
-    fn parse(path: &Path) -> anyhow::Result<Self> {
-        let content = fs::read_to_string(path).with_context(|| {
-            format!("failed to read RL Zoo configuration at {}", path.display())
-        })?;
-        let mut parsed_content: BTreeMap<String, Value> = yaml_serde::from_str(&content)
-            .with_context(|| {
-                format!("failed to parse RL Zoo configuration at {}", path.display())
-            })?;
-        parsed_content.remove("atari");
-        let mut supported_envs = BTreeMap::new();
-        for (env_name, value) in parsed_content {
-            if should_skip_environment(&env_name, &value) {
-                continue;
-            }
-            let config = yaml_serde::from_value::<RlZooEnvironmentConfig>(value)
-                .with_context(|| format!("failed to parse RL Zoo configuration for {env_name}"))?;
-            if config.supported() {
-                supported_envs.insert(env_name, config);
-            }
-        }
-        Ok(Self { supported_envs })
-    }
+#[derive(Deserialize)]
+struct BenchmarkEntry {
+    n_envs: std::num::NonZeroUsize,
+    spec: AlgorithmSpec,
 }
 
 fn gather_tasks() -> anyhow::Result<Vec<BenchmarkTask>> {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let zoo_config = ZooConfig::parse(&crate_dir.join(CONFIG_PATH))?;
-    let log_dir = PathBuf::from(LOG_DIR);
-
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CONFIG_PATH);
+    let catalog: BTreeMap<String, BenchmarkEntry> = yaml_serde::from_reader(fs::File::open(path)?)?;
     let mut tasks = Vec::new();
-    for (env_name, config) in zoo_config.supported_envs {
+    for (env_name, config) in catalog {
         for (name, backend) in [
             ("burn", BackendConfig::Burn(BurnBackendConfig)),
-            ("candle", BackendConfig::Candle(CandleDevice::Cpu)),
+            ("candle", BackendConfig::Candle(CandleDeviceConfig::Cpu)),
         ] {
-            let task = config
-                .to_task(
-                    backend,
-                    env_name.clone(),
-                    &log_dir.join(name).join(&env_name),
-                )
-                .with_context(|| format!("failed to configure {name} benchmark for {env_name}"))?;
-            tasks.push(BenchmarkTask::R2l(Box::new(task)));
+            let mut spec = config.spec.clone();
+            spec.backend = backend;
+            tasks.push(BenchmarkTask::R2l(Box::new(R2lTask {
+                spec,
+                n_envs: config.n_envs,
+                env_name: env_name.clone(),
+                output_dir: Path::new(LOG_DIR).join(name).join(&env_name),
+            })));
         }
         tasks.push(BenchmarkTask::Sb3 { env_name });
     }

@@ -278,16 +278,17 @@ fn train_ppo(
     tx: Sender<PPORolloutStats>,
     control_endpoint: OnPolicyControlEndpoint,
 ) -> anyhow::Result<()> {
-    let mut ppo = ppo_builder.build()?;
-    ppo.runtime.agent.hooks.set_rollout_reporter(Some(tx));
-    ppo.hooks.set_control(control_endpoint);
+    let mut ppo = ppo_builder
+        .with_rollout_reporter(tx)
+        .with_control(control_endpoint)
+        .build()?;
     ppo.train()?;
     Ok(())
 }
 
 fn ppo_builder(total_rollouts: usize) -> Result<PPOBuilder<GymEnv>> {
     Ok(PPOBuilder::gym(ENV_NAME, 4)?
-        .with_candle(r2l::CandleDevice::Cpu)
+        .with_candle(r2l::CandleDeviceConfig::Cpu)
         .with_execution_mode(r2l::SamplerExecutionMode::MultiThreaded)
         .with_clip_range(0.2)
         .with_entropy_coefficient(0.)

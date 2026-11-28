@@ -1,4 +1,20 @@
-use crate::utils::{fmt_stat, mean};
+pub(crate) fn mean(numbers: impl ExactSizeIterator<Item = f32>) -> f32 {
+    let count = numbers.len();
+    numbers.sum::<f32>() / count as f32
+}
+
+pub(crate) fn fmt_stat(x: f32) -> String {
+    if x == 0.0 {
+        "0".to_string()
+    } else if x.abs() < 0.001 {
+        format!("{x:.2e}")
+    } else {
+        format!("{x:.4}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
 
 fn fmt_rollout_stats(
     f: &mut std::fmt::Formatter<'_>,

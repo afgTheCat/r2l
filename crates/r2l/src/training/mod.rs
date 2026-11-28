@@ -47,7 +47,16 @@ where
         &self.spec
     }
 
+    /// Current progress, including counters restored from a checkpoint.
+    pub fn progress(&self) -> std::cell::Ref<'_, crate::TrainingProgress> {
+        self.algorithm.hooks.progress.borrow()
+    }
+
     /// Runs the algorithm until training stops.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if rollout collection, a learning update, or a training hook fails.
     pub fn train(&mut self) -> Result<(), Error> {
         self.algorithm.train()
     }

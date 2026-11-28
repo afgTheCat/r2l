@@ -78,6 +78,7 @@ use r2l::{PPOBuilder, TrainingArtifactsConfig};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = PPOBuilder::gym("Pendulum-v1", 4)?;
+    std::fs::create_dir_all("runs")?;
     let artifacts_config = TrainingArtifactsConfig::new("runs/pendulum")
         .with_evaluation_results(true)
         .with_training_timings(true)
@@ -100,12 +101,13 @@ following new files are created in the artifacts folder:
 ```sh
 $ tree runs/pendulum
 runs/pendulum
-├── actor.safetensors
+├── spec.yaml
+├── env.yaml
+├── best_policy/
+│   ├── actor.safetensors
+│   └── score.yaml
 ├── evaluations.csv
-├── inference.yaml
-└── training_timings.csv
-
-1 directory, 4 files
+└── timings.csv
 ```
 
 CSV artifacts are created with headers when missing. Existing files are validated
@@ -132,9 +134,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The inference configuration records the backend, policy architecture settings,
-and observation normalization mode needed to rebuild the policy. It does not
-contain training hyperparameters such as the learning rate or discount factor.
+Inference rebuilds the policy from the run specification and environment description.
+With observation normalization enabled, the best policy also includes its own
+`normalizer.yaml` snapshot.
 
 Applications that receive observations outside an [`Env`](https://docs.rs/r2l/latest/r2l/trait.Env.html)
 can load an `InferencePolicy` directly and request actions from raw observations.
@@ -177,8 +179,8 @@ tuned.
 
 ## Backends
 
-The algorithm builders default to Candle. Use `with_candle(r2l::CandleDevice::Cpu)`
-or select `CandleDevice::Cuda { ordinal: 0 }` or `CandleDevice::Metal { ordinal: 0 }`
+The algorithm builders default to Candle. Use `with_candle(r2l::CandleDeviceConfig::Cpu)`
+or select `CandleDeviceConfig::Cuda { ordinal: 0 }` or `CandleDeviceConfig::Metal { ordinal: 0 }`
 to choose a device. The device is initialized when building the algorithm. Use
 `with_burn()` to use the default Burn autodifferentiation backend.
 
@@ -209,10 +211,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Gymnasium calls still execute under Python's interpreter lock, so threaded
 execution should not be assumed to improve Python-environment throughput.
 
-`with_observation_normalizer(ObsNormalizerConfig::Enabled { clip: Some(10.0) })`
+`with_observation_normalizer(NormalizerConfig::Enabled { clip: Some(10.0) })`
 switches to staged sampling and normalizes observations before clipping them to
-±10. Use `ObsNormalizerConfig::Enabled { clip: None }` to normalize without clipping,
-or `ObsNormalizerConfig::Disabled` to use staged sampling without normalization.
+±10. Use `NormalizerConfig::Enabled { clip: None }` to normalize without clipping,
+or `NormalizerConfig::Disabled` to use staged sampling without normalization.
 Both step-bounded and episode-bounded rollouts can normalize rewards using discounted
 returns with `with_reward_normalizer(RewardNormalizerConfig::Enabled { gamma, clip_reward })`.
 Use `RewardNormalizerConfig::Disabled` (the default) to leave rewards unnormalized.
@@ -267,45 +269,30 @@ Burn's native norm clipping operates independently on each parameter tensor.
 
 ## Training snapshots
 
-`SnapshotAlgo` currently supports Burn PPO with joint or split optimizers. It holds
-only a snapshot directory; environment factories and runtime channels are supplied
-when restoring.
-
-Save the builder recipe before consuming the builder, then save state between
-completed training iterations (for example, after stopping training through its
-control channel):
+Burn PPO and A2C can write periodic checkpoints after learning. Set
+`TrainingArtifactsConfig::with_checkpoint_interval(n)` to save every nth rollout.
+To continue training, load the run, supply matching environment factories and
+attach any output settings or runtime channels before calling `resume`.
 
 ```rust,no_run
 # extern crate r2l;
-# extern crate r2l_core;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let builder = r2l::PPOBuilder::gym("Pendulum-v1", 4)?.with_burn();
-# let env_builders = r2l_core::env::EnvBuilderType::homogeneous(
-#     r2l::GymEnvBuilder::new("Pendulum-v1"), 4,
-# )?;
-# let (endpoint, _control) = r2l::OnPolicyControlEndpoint::channel();
-# let (reporter, _reports) = std::sync::mpsc::channel();
-let snapshot = r2l::SnapshotAlgo::new("checkpoints/rollout-100");
-snapshot.save_builder(&builder)?; // builder must use Burn PPO
-let mut algo = builder.build()?;
-// Run training and stop at a completed iteration.
-snapshot.save_state(&algo)?;
+use r2l::{EnvBuilderType, GymEnvBuilder, OnPolicyBuilder, TrainingArtifacts,
+          TrainingArtifactsConfig, training::builder::BurnPPO};
 
-// env_builders is an EnvBuilderType matching the saved spaces and environment count.
-let mut restored = snapshot.restore(env_builders)?;
-restored.hooks.set_control(endpoint);
-restored.runtime.agent.hooks.set_rollout_reporter(Some(reporter));
-restored.train()?;
+let run = TrainingArtifacts::load("runs/pendulum")?;
+let envs = EnvBuilderType::homogeneous(GymEnvBuilder::new("Pendulum-v1"), 4)?;
+let builder = OnPolicyBuilder::<_, BurnPPO>::from_spec(run.spec().clone(), envs)?;
+builder.with_artifact_settings(TrainingArtifactsConfig::new(run.path()).with_checkpoint_interval(100))
+    .resume(&run, 100)?.train()?;
 # Ok(())
 # }
 ```
 
-The directory contains `builder.yaml`, `learner.bpk`, and `state.yaml`, plus the
-best-policy artifacts when available. Use a separate directory for each checkpoint.
-Model parameters, optimizer state, progress counters, normalizer statistics, and
-best-policy tracking are restored. Existing evaluation and timing CSVs are appended
-to; timing totals describe the current run. A completed training limit remains
-completed after restoration.
+Each checkpoint stores the learner and optimizer in `model.bpk` and training progress
+and normalization statistics in `state.yaml`. A resumed run retains its original
+training limit. To start with fresh parameters and progress, call `build()` on
+the builder constructed from the saved spec.
 
 Environments restart, and random-number generator positions and unfinished episode
 rewards are not saved. Resuming preserves learned state, but does not reproduce the

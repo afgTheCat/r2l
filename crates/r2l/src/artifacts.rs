@@ -30,6 +30,13 @@ use crate::{
 const EVALUATIONS_FILE: &str = "evaluations.csv";
 const ACTOR_FILE: &str = "actor.safetensors";
 const NORMALIZER_FILE: &str = "normalizer.yaml";
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CheckpointState {
+    pub progress: TrainingProgress,
+    pub observation: Option<NormalizerSnapshot>,
+    pub rewards: Option<r2l_core::running_mean::RunningMeanStdF32>,
+}
+
 const CHECKPOINTS: &str = "checkpoints";
 const MODEL: &str = "model.bpk";
 const BEST: &str = "best_policy";
@@ -249,7 +256,7 @@ impl TrainingArtifacts {
     }
 
     pub fn into_writer(self, settings: &TrainingArtifactsConfig) -> Result<ArtifactsWriter> {
-        ArtifactsWriter::open(self, settings)
+        ArtifactsWriter::open(&self, settings)
     }
 
     /// Saved rollout numbers in ascending order as of the last load.
@@ -273,15 +280,23 @@ impl TrainingArtifacts {
     ///
     /// * `rollout` - Saved rollout number returned by `checkpoint_rollouts`.
     pub fn load_burn_learner(&self, rollout: usize) -> Result<PolicyValueLearner> {
+        self.spec
+            .try_burn_learner(&self.description)?
+            .load_weights(self.checkpoint_dir(rollout)?.join(MODEL))
+    }
+
+    pub(crate) fn checkpoint_state(&self, rollout: usize) -> Result<CheckpointState> {
+        Self::read_yaml(self.checkpoint_dir(rollout)?.join("state.yaml"))
+    }
+
+    fn checkpoint_dir(&self, rollout: usize) -> Result<&Path> {
         let dir = self.checkpoints.get(&rollout).ok_or_else(|| {
             Error::invalid_state(
                 "load Burn learner",
                 format!("no checkpoint for rollout {rollout}"),
             )
         })?;
-        self.spec
-            .try_burn_learner(&self.description)?
-            .load_weights(dir.join(MODEL))
+        Ok(dir)
     }
 }
 
@@ -329,10 +344,11 @@ struct CheckpointWriter {
 }
 
 impl CheckpointWriter {
-    fn write(
+    fn write<E: r2l_core::env::Env + 'static>(
         &self,
         module: &impl SnapshotableLearningModule,
         state: &TrainingProgress,
+        sampler: &crate::OnPolicySampler<E>,
     ) -> Result<()> {
         let rollout = state.completed_rollouts();
         if !rollout.is_multiple_of(self.interval.get()) {
@@ -341,7 +357,15 @@ impl CheckpointWriter {
         fs::create_dir_all(&self.dir)?;
         let staging = tempfile::tempdir_in(&self.dir)?;
         module.save_records(&staging.path().to_owned())?;
-        TrainingArtifacts::write_yaml(staging.path().join("state.yaml"), state)?;
+        let checkpoint = CheckpointState {
+            progress: state.clone(),
+            observation: sampler.obs_normalizer().map(|n| n.snapshot()).transpose()?,
+            rewards: sampler
+                .reward_normalizer
+                .as_ref()
+                .map(|n| n.return_rms.clone()),
+        };
+        TrainingArtifacts::write_yaml(staging.path().join("state.yaml"), &checkpoint)?;
         fs::rename(staging.path(), self.dir.join(format!("rollout-{rollout}")))?;
         Ok(())
     }
@@ -357,7 +381,10 @@ pub struct ArtifactsWriter {
 }
 
 impl ArtifactsWriter {
-    fn open(run: TrainingArtifacts, settings: &TrainingArtifactsConfig) -> Result<Self> {
+    pub(crate) fn open(
+        run: &TrainingArtifacts,
+        settings: &TrainingArtifactsConfig,
+    ) -> Result<Self> {
         let checkpoint_writer = if let Some(interval) = settings.checkpoint_interval {
             if !matches!(run.spec.backend, BackendConfig::Burn(_)) {
                 return Err(Error::invalid_state(
@@ -437,13 +464,17 @@ impl ArtifactsWriter {
         Ok(())
     }
 
-    pub(crate) fn write_checkpoint<M: SnapshotableLearningModule>(
+    pub(crate) fn write_checkpoint<
+        E: r2l_core::env::Env + 'static,
+        M: SnapshotableLearningModule,
+    >(
         &mut self,
         module: &M,
         state: &TrainingProgress,
+        sampler: &crate::OnPolicySampler<E>,
     ) -> Result<()> {
         if let Some(checkpoint_writer) = &self.checkpoint_writer {
-            checkpoint_writer.write(module, state)?;
+            checkpoint_writer.write(module, state, sampler)?;
         }
         Ok(())
     }

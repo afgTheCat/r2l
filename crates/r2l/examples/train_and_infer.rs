@@ -1,7 +1,7 @@
 //! Train a Burn policy and run the best evaluated policy in a fresh environment.
 mod support;
 
-use r2l2::{
+use r2l::{
     Error, InferenceRunner, PPOBuilder, SamplerExecutionMode, TrainingArtifactsConfig,
     TrainingLimit, normalizer::NormalizerConfig,
 };

@@ -9,10 +9,36 @@ use crate::learning_modules::burn_lm::{
 pub mod burn_lm;
 pub mod candle_lm;
 
-// highly experimental, also kinda stupid name
+/// Persists and restores the trainable state of a learning module.
 pub trait SnapshotableLearningModule: OnPolicyLearner + Sized {
+    /// Writes learner and optimizer records to a checkpoint directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `directory` - Directory in which to write the records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the records cannot be serialized or written.
+    ///
+    /// # Panics
+    ///
+    /// The Candle implementation is currently unimplemented and panics.
     fn save_records(&self, directory: &PathBuf) -> Result<()>;
 
+    /// Restores learner and optimizer records into this module.
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - Checkpoint file containing the saved records.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read or decoded, or the records are incompatible with the learner.
+    ///
+    /// # Panics
+    ///
+    /// The Candle implementation is currently unimplemented and panics.
     fn load_weights(self, file: impl AsRef<Path>) -> Result<Self>;
 }
 

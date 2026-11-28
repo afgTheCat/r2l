@@ -1,5 +1,4 @@
 //! Typed PPO and A2C builders for Candle and Burn.
-
 use std::{num::NonZeroUsize, sync::mpsc::Sender};
 
 use r2l_core::{
@@ -15,6 +14,7 @@ use super::Training;
 use super::resources::{Resources, RolloutReporter};
 pub use super::spec::AlgorithmSpec;
 use super::spec::{self, AgentConfig, BackendConfig, OnPolicyLearningLimit, SamplerRolloutMode};
+use crate::artifacts::CheckpointState;
 use crate::{
     A2CRolloutStats, PPORolloutStats,
     artifacts::{ArtifactsWriter, TrainingArtifacts},
@@ -66,6 +66,55 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         artifacts.into_writer(artifact_settings)
     }
 
+    fn burn_inputs(
+        &self,
+        description: &EnvDescription<E::Tensor>,
+        checkpoint: Option<(&TrainingArtifacts, usize)>,
+    ) -> Result<
+        (
+            r2l_distributions::learning_modules::burn_lm::PolicyValueLearner,
+            Option<(CheckpointState, usize)>,
+            ArtifactsWriter,
+        ),
+        Error,
+    > {
+        let Some((run, rollout)) = checkpoint else {
+            return Ok((
+                self.spec.try_burn_learner(description)?,
+                None,
+                self.artifacts(description)?,
+            ));
+        };
+        if yaml_serde::to_value(&self.spec).map_err(Error::wrap)?
+            != yaml_serde::to_value(run.spec()).map_err(Error::wrap)?
+            || yaml_serde::to_value(description.convert::<crate::VecTensor>()?)
+                .map_err(Error::wrap)?
+                != yaml_serde::to_value(run.description()).map_err(Error::wrap)?
+        {
+            return Err(Error::invalid_state(
+                "resume training",
+                "specification or environment spaces differ from saved run",
+            ));
+        }
+        let state = run.checkpoint_state(rollout)?;
+        let learner = run.load_burn_learner(rollout)?;
+        let artifacts = match &self.resources.artifacts_settings {
+            Some(settings)
+                if settings.output_dir.canonicalize().ok().as_deref() == Some(run.path()) =>
+            {
+                if run.checkpoint_rollouts().any(|saved| saved > rollout) {
+                    return Err(Error::invalid_state(
+                        "resume training",
+                        "use a fresh output directory to branch from an older checkpoint",
+                    ));
+                }
+                ArtifactsWriter::open(run, settings)?
+            }
+            _ => self.artifacts(description)?,
+        };
+        Ok((learner, Some((state, rollout)), artifacts))
+    }
+
     fn build_evaluator(
         &self,
         artifacts: &ArtifactsWriter,
@@ -97,10 +146,9 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         &self,
         progress: crate::hooks::progress::SharedTrainingProgress,
         obs_normalizer: Option<ObsNormalizer>,
-        description: &EnvDescription<E::Tensor>,
+        artifacts: ArtifactsWriter,
         on_policy_control_endpoint: Option<OnPolicyControlEndpoint>,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
-        let artifacts = self.artifacts(description)?;
         let timing_recorder = if artifacts.records_timings() {
             TimingRecorder::create(progress.clone())
         } else {
@@ -139,14 +187,45 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         &mut self,
         description: &EnvDescription<E::Tensor>,
         progress: crate::hooks::progress::SharedTrainingProgress,
+        restored: Option<(CheckpointState, usize)>,
+        artifacts: ArtifactsWriter,
     ) -> Result<(RolloutSampler<E>, OnPolicyTrainingHooks<E>), Error> {
-        let n_envs = self.env_builder.num_envs();
-        let observation_shape = description.observation_shape();
-        let obs_normalizer = self.spec.obs_normalizer_config.build(observation_shape);
-        let reward_normalizer = self
+        let shape = description.observation_shape();
+        let mut reward_normalizer = self
             .spec
             .reward_normalizer_config
-            .build(NonZeroUsize::new(n_envs).unwrap());
+            .build(NonZeroUsize::new(self.env_builder.num_envs()).unwrap());
+        let obs_normalizer = if let Some((state, rollout)) = restored {
+            progress.borrow_mut().restore(state.progress, rollout)?;
+            match (&mut reward_normalizer, state.rewards) {
+                (Some(normalizer), Some(stats)) if stats.is_valid() => {
+                    normalizer.return_rms = stats
+                }
+                (None, None) => (),
+                _ => {
+                    return Err(Error::invalid_state(
+                        "resume training",
+                        "reward statistics disagree with spec",
+                    ));
+                }
+            }
+            match (self.spec.obs_normalizer_config.enabled(), state.observation) {
+                (true, Some(snapshot)) if snapshot.shape() == &shape => Some(
+                    snapshot
+                        .into_normalizer()?
+                        .with_mode(NormalizerMode::Update),
+                ),
+                (false, None) => None,
+                _ => {
+                    return Err(Error::invalid_state(
+                        "resume training",
+                        "observation statistics disagree with spec or environment shape",
+                    ));
+                }
+            }
+        } else {
+            self.spec.obs_normalizer_config.build(shape)
+        };
         let sampler = RolloutSampler::new(
             self.env_builder.clone(),
             self.spec.sampler_execution_mode,
@@ -158,7 +237,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         let training_hooks = self.training_hooks(
             progress,
             obs_normalizer,
-            description,
+            artifacts,
             on_policy_control_endpoint,
         )?;
         Ok((sampler, training_hooks))
@@ -195,6 +274,10 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
     }
 
     /// Selects the run directory and optional outputs, preserving the evaluation schedule.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - Run directory and outputs to enable, or `None` to disable writing.
     pub fn with_artifact_settings(
         mut self,
         settings: impl Into<Option<TrainingArtifactsConfig>>,
@@ -638,11 +721,52 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
 }
 
 impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
+    /// Builds from a saved specification and caller-provided environment factories.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Settings for the selected algorithm and backend.
+    /// * `env_builder` - Factories for training and evaluation environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the spec selects a different algorithm or backend.
+    pub fn from_spec(spec: AlgorithmSpec, env_builder: EnvBuilderType<E>) -> Result<Self, Error> {
+        if !matches!(spec.agent_config, AgentConfig::PPO(_))
+            || !matches!(spec.backend, BackendConfig::Candle(_))
+        {
+            return Err(Error::invalid_state(
+                "build from spec",
+                "expected Candle PPO",
+            ));
+        }
+        Ok(Self {
+            spec,
+            env_builder,
+            resources: Resources {
+                rollout_reporter: RolloutReporter::PPO(None),
+                artifacts_settings: None,
+                log_progress: true,
+                on_policy_control_endpoint: None,
+            },
+            _algorithm: CandlePPO,
+        })
+    }
+
     /// Creates a PPO builder with homogeneous environments.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factory shared by the environment workers.
+    /// * `num_envs` - Number of training environments to construct.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
         Ok(Self {
             spec: AlgorithmSpec::fresh(AgentConfig::PPO(spec::PPOConfig {
-                total_epochs: NonZeroUsize::new(10).unwrap(),
+                total_epochs: const { NonZeroUsize::new(10).unwrap() },
                 clip_range_schedule: ClipRangeSchedule::Constant(0.2),
                 target_kl: None,
             })),
@@ -718,12 +842,20 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
     }
 
     /// Builds the configured Candle PPO training run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the learner, environments, training hooks, or requested artifact outputs cannot be initialized.
     pub fn build(mut self) -> Result<Training<E, crate::PPOCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let learner = self.spec.try_candle_learner(&description)?;
-        let (sampler, hooks) =
-            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let (sampler, hooks) = self.build_sampler_and_training_hooks(
+            &description,
+            progress.clone(),
+            None,
+            self.artifacts(&description)?,
+        )?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender();
         let agent = self
@@ -737,6 +869,35 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
 }
 
 impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
+    /// Builds from a saved specification and caller-provided environment factories.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Settings for the selected algorithm and backend.
+    /// * `env_builder` - Factories for training and evaluation environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the spec selects a different algorithm or backend.
+    pub fn from_spec(spec: AlgorithmSpec, env_builder: EnvBuilderType<E>) -> Result<Self, Error> {
+        if !matches!(spec.agent_config, AgentConfig::PPO(_))
+            || !matches!(spec.backend, BackendConfig::Burn(_))
+        {
+            return Err(Error::invalid_state("build from spec", "expected Burn PPO"));
+        }
+        Ok(Self {
+            spec,
+            env_builder,
+            resources: Resources {
+                rollout_reporter: RolloutReporter::PPO(None),
+                artifacts_settings: None,
+                log_progress: true,
+                on_policy_control_endpoint: None,
+            },
+            _algorithm: BurnPPO,
+        })
+    }
+
     /// Sends PPO rollout statistics independently of console logging.
     pub fn with_rollout_reporter(mut self, sender: Sender<PPORolloutStats>) -> Self {
         self.resources.rollout_reporter = RolloutReporter::PPO(Some(sender));
@@ -798,12 +959,45 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     }
 
     /// Builds the configured Burn PPO training run.
-    pub fn build(mut self) -> Result<Training<E, crate::PPOBurn>, Error> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the learner, environments, training hooks, or requested artifact outputs cannot be initialized.
+    pub fn build(self) -> Result<Training<E, crate::PPOBurn>, Error> {
+        self.build_or_resume(None)
+    }
+
+    /// Continues a checkpoint with the saved training limit and caller-configured resources.
+    ///
+    /// # Arguments
+    ///
+    /// * `run` - Run containing a matching specification and environment description.
+    /// * `rollout` - Completed rollout number of the checkpoint to restore.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if restoration or environment construction fails.
+    pub fn resume(
+        self,
+        run: &TrainingArtifacts,
+        rollout: usize,
+    ) -> Result<Training<E, crate::PPOBurn>, Error> {
+        self.build_or_resume(Some((run, rollout)))
+    }
+
+    fn build_or_resume(
+        mut self,
+        checkpoint: Option<(&TrainingArtifacts, usize)>,
+    ) -> Result<Training<E, crate::PPOBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
-        let learner = self.spec.try_burn_learner(&description)?;
-        let (sampler, hooks) =
-            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let (learner, restored, artifacts) = self.burn_inputs(&description, checkpoint)?;
+        let (sampler, hooks) = self.build_sampler_and_training_hooks(
+            &description,
+            progress.clone(),
+            restored,
+            artifacts,
+        )?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.ppo_rollout_sender();
         let agent = self
@@ -817,7 +1011,48 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
 }
 
 impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
-    /// Creates a A2C builder with homogeneous environments.
+    /// Builds from a saved specification and caller-provided environment factories.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Settings for the selected algorithm and backend.
+    /// * `env_builder` - Factories for training and evaluation environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the spec selects a different algorithm or backend.
+    pub fn from_spec(spec: AlgorithmSpec, env_builder: EnvBuilderType<E>) -> Result<Self, Error> {
+        if !matches!(spec.agent_config, AgentConfig::A2C)
+            || !matches!(spec.backend, BackendConfig::Candle(_))
+        {
+            return Err(Error::invalid_state(
+                "build from spec",
+                "expected Candle A2C",
+            ));
+        }
+        Ok(Self {
+            spec,
+            env_builder,
+            resources: Resources {
+                rollout_reporter: RolloutReporter::A2C(None),
+                artifacts_settings: None,
+                log_progress: true,
+                on_policy_control_endpoint: None,
+            },
+            _algorithm: CandleA2C,
+        })
+    }
+
+    /// Creates an A2C builder with homogeneous environments.
+    ///
+    /// # Arguments
+    ///
+    /// * `env_builder` - Factory shared by the environment workers.
+    /// * `num_envs` - Number of training environments to construct.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `num_envs` is zero.
     pub fn new<EB: EnvBuilder<Env = E>>(env_builder: EB, num_envs: usize) -> Result<Self, Error> {
         Ok(Self {
             spec: AlgorithmSpec::fresh(AgentConfig::A2C),
@@ -849,12 +1084,20 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
     }
 
     /// Builds the configured Candle A2C training run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the learner, environments, training hooks, or requested artifact outputs cannot be initialized.
     pub fn build(mut self) -> Result<Training<E, crate::A2CCandle>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
         let learner = self.spec.try_candle_learner(&description)?;
-        let (sampler, hooks) =
-            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let (sampler, hooks) = self.build_sampler_and_training_hooks(
+            &description,
+            progress.clone(),
+            None,
+            self.artifacts(&description)?,
+        )?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender();
         let agent = self
@@ -868,6 +1111,35 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
 }
 
 impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
+    /// Builds from a saved specification and caller-provided environment factories.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Settings for the selected algorithm and backend.
+    /// * `env_builder` - Factories for training and evaluation environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the spec selects a different algorithm or backend.
+    pub fn from_spec(spec: AlgorithmSpec, env_builder: EnvBuilderType<E>) -> Result<Self, Error> {
+        if !matches!(spec.agent_config, AgentConfig::A2C)
+            || !matches!(spec.backend, BackendConfig::Burn(_))
+        {
+            return Err(Error::invalid_state("build from spec", "expected Burn A2C"));
+        }
+        Ok(Self {
+            spec,
+            env_builder,
+            resources: Resources {
+                rollout_reporter: RolloutReporter::A2C(None),
+                artifacts_settings: None,
+                log_progress: true,
+                on_policy_control_endpoint: None,
+            },
+            _algorithm: BurnA2C,
+        })
+    }
+
     /// Sends A2C rollout statistics independently of console logging.
     pub fn with_rollout_reporter(mut self, sender: Sender<A2CRolloutStats>) -> Self {
         self.resources.rollout_reporter = RolloutReporter::A2C(Some(sender));
@@ -885,12 +1157,45 @@ impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
     }
 
     /// Builds the configured Burn A2C training run.
-    pub fn build(mut self) -> Result<Training<E, crate::A2CBurn>, Error> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the learner, environments, training hooks, or requested artifact outputs cannot be initialized.
+    pub fn build(self) -> Result<Training<E, crate::A2CBurn>, Error> {
+        self.build_or_resume(None)
+    }
+
+    /// Continues a checkpoint with the saved training limit and caller-configured resources.
+    ///
+    /// # Arguments
+    ///
+    /// * `run` - Run containing a matching specification and environment description.
+    /// * `rollout` - Completed rollout number of the checkpoint to restore.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if restoration or environment construction fails.
+    pub fn resume(
+        self,
+        run: &TrainingArtifacts,
+        rollout: usize,
+    ) -> Result<Training<E, crate::A2CBurn>, Error> {
+        self.build_or_resume(Some((run, rollout)))
+    }
+
+    fn build_or_resume(
+        mut self,
+        checkpoint: Option<(&TrainingArtifacts, usize)>,
+    ) -> Result<Training<E, crate::A2CBurn>, Error> {
         let progress = self.training_progress();
         let description = self.env_builder.env_description()?;
-        let learner = self.spec.try_burn_learner(&description)?;
-        let (sampler, hooks) =
-            self.build_sampler_and_training_hooks(&description, progress.clone())?;
+        let (learner, restored, artifacts) = self.burn_inputs(&description, checkpoint)?;
+        let (sampler, hooks) = self.build_sampler_and_training_hooks(
+            &description,
+            progress.clone(),
+            restored,
+            artifacts,
+        )?;
         let log_progress = self.resources.log_progress;
         let rollout_sender = self.resources.a2c_rollout_sender();
         let agent = self

@@ -24,7 +24,7 @@ The public traits and their method contracts are documented in the
 
 ## Samplers
 
-`r2l::sampler` provides `RolloutSampler` with two collection strategies:
+The builders use `OnPolicySampler` with two collection strategies:
 
 - direct collection lets workers write transitions directly to output buffers;
 - staged collection receives transitions from workers and updates or applies
@@ -37,7 +37,7 @@ worker thread. Gymnasium environments still execute Python code under Python's
 interpreter lock, so threaded sampling should not be assumed to improve
 Gymnasium throughput.
 
-Rollout collection uses one `SamplerHook` interface for both strategies. The high-level algorithm builders expose
+The builders expose
 the standard policies through `with_rollout_steps` and
 `with_rollout_episodes`.
 
@@ -51,11 +51,11 @@ provides defaults for loss configuration, reporting, evaluation, and learning
 schedules.
 
 Applications construct complete runs with `PPOBuilder` or `A2CBuilder`.
-Backend and rollout-bound choices change the concrete builder type while preserving
+Backend choices change the concrete builder type while preserving
 the shared configuration. Observation normalization selects the collection strategy
 within the same sampler type. Applications that need custom
 agents, samplers, or hook compositions can use the traits in `r2l-core`,
-the agents in `r2l-agents`, and the collectors in `r2l::sampler` directly.
+the agents in `r2l-agents`..
 
 ## PPO hooks
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// Serializable Candle device kind and ordinal, without runtime device state.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum CandleDevice {
+pub enum CandleDeviceConfig {
     /// Uses the CPU.
     Cpu,
     /// Uses a CUDA device.
@@ -25,7 +25,7 @@ pub enum CandleDevice {
     },
 }
 
-impl CandleDevice {
+impl CandleDeviceConfig {
     pub(crate) fn build(self) -> Result<Device, Error> {
         Ok(match self {
             Self::Cpu => Device::Cpu,
@@ -42,17 +42,10 @@ pub type BurnBackend = Autodiff<Flex>;
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct BurnBackendConfig;
 
-/// Serializable backend selection shared by training and inference recipes.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum BackendConfig {
-    /// Candle backend with the selected device.
-    Candle(CandleDevice),
-    /// Burn Flex backend configuration.
-    Burn(BurnBackendConfig),
-}
+pub use crate::training::spec::BackendConfig;
 
-impl From<CandleDevice> for BackendConfig {
-    fn from(value: CandleDevice) -> Self {
+impl From<CandleDeviceConfig> for BackendConfig {
+    fn from(value: CandleDeviceConfig) -> Self {
         Self::Candle(value)
     }
 }
@@ -63,7 +56,7 @@ impl From<BurnBackendConfig> for BackendConfig {
     }
 }
 
-impl TryFrom<BackendConfig> for CandleDevice {
+impl TryFrom<BackendConfig> for CandleDeviceConfig {
     type Error = Error;
 
     fn try_from(value: BackendConfig) -> Result<Self, Self::Error> {
@@ -87,17 +80,7 @@ impl TryFrom<BackendConfig> for BurnBackendConfig {
 
 impl Default for BackendConfig {
     fn default() -> Self {
-        Self::Candle(CandleDevice::Cpu)
-    }
-}
-
-impl BackendConfig {
-    /// Creates the runtime backend from its configuration.
-    pub(crate) fn build(self) -> Result<Backend, Error> {
-        Ok(match self {
-            Self::Candle(config) => Backend::Candle(config.build()?),
-            Self::Burn(_) => Backend::Burn,
-        })
+        Self::Candle(CandleDeviceConfig::Cpu)
     }
 }
 
@@ -126,8 +109,3 @@ impl Backend {
         Ok(())
     }
 }
-
-pub trait SupportedBackend: TryFrom<BackendConfig> + TryInto<BackendConfig> {}
-
-impl SupportedBackend for CandleDevice {}
-// impl SupportedBackend for BurnDevice {}

@@ -1,16 +1,12 @@
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
 
-use r2l_core::{
-    HookResult,
-    buffers::TrajectoryBatch,
-    on_policy::algorithm::{Agent, OnPolicyRuntime, Sampler},
-};
+use r2l_core::HookResult;
 use serde::{Deserialize, Serialize};
 
 use crate::sampler::RolloutMode;
 
 /// Stop policy for the on-policy training loop.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Clone, Copy, Serialize, Deserialize)]
 pub enum TrainingLimit {
     /// Stop after `total_rollouts` completed rollouts.
     RolloutBound {
@@ -67,14 +63,14 @@ impl TrainingLimit {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct TrainingCounters {
+struct TrainingCounters {
     completed_rollouts: usize,
     steps_taken: usize,
     n_evaluations: usize,
 }
 
 /// Progress and schedule shared by training and learning hooks.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TrainingProgress {
     counters: TrainingCounters,
     training_limit: TrainingLimit,
@@ -90,18 +86,6 @@ impl TrainingProgress {
     #[must_use]
     pub fn n_envs(&self) -> NonZeroUsize {
         self.n_envs
-    }
-
-    pub(crate) fn counters(&self) -> TrainingCounters {
-        self.counters.clone()
-    }
-
-    pub(crate) fn training_limit(&self) -> TrainingLimit {
-        self.training_limit.clone()
-    }
-
-    pub(crate) fn restore_counters(&mut self, counters: TrainingCounters) {
-        self.counters = counters;
     }
 
     /// Creates progress shared by the training and learning hooks.
@@ -126,37 +110,48 @@ impl TrainingProgress {
                 RolloutMode::EpisodeBound { .. } => None,
             },
         };
-        Self {
+        let progress = Self {
             counters: TrainingCounters::default(),
             training_limit,
             total_rollouts,
             n_envs,
-        }
-        .into_shared()
+        };
+
+        Rc::new(RefCell::new(progress))
     }
 
-    /// Wraps owned progress in fresh storage shared by the restored hooks.
-    pub(crate) fn into_shared(self) -> SharedTrainingProgress {
-        Rc::new(RefCell::new(self))
+    pub(crate) fn restore(&mut self, saved: Self, rollout: usize) -> r2l_core::error::Result<()> {
+        if self.n_envs != saved.n_envs
+            || self.training_limit != saved.training_limit
+            || self.total_rollouts != saved.total_rollouts
+            || rollout != saved.completed_rollouts()
+        {
+            return Err(r2l_core::error::Error::invalid_state(
+                "resume training",
+                "checkpoint progress disagrees with the rollout, environment count or training schedule",
+            ));
+        }
+        self.counters = saved.counters;
+        Ok(())
+    }
+
+    /// Total number of collected training transitions.
+    pub fn steps_taken(&self) -> usize {
+        self.counters.steps_taken
     }
 
     /// Records a collected rollout and its sampled steps before the learning pass.
     ///
     /// # Arguments
     ///
-    /// * `runtime` - Supplies the trajectories collected across all environments.
-    pub(crate) fn update_rollout_progress<A: Agent, S: Sampler>(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<A, S>,
-    ) {
-        let rollouts = runtime.trajectory_containers();
-        let steps_taken: usize = rollouts.as_ref().iter().map(TrajectoryBatch::len).sum();
+    /// * `steps_taken` - Total steps across all trajectories in this rollout.
+    pub(crate) fn update_rollout_progress(&mut self, steps_taken: usize) {
         self.counters.steps_taken += steps_taken;
         self.counters.completed_rollouts += 1;
     }
 
     /// Number of completed collections, including any whose learning pass stopped or failed.
-    pub(crate) fn completed_rollouts(&self) -> usize {
+    pub fn completed_rollouts(&self) -> usize {
         self.counters.completed_rollouts
     }
 
