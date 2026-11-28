@@ -1,6 +1,8 @@
 //! Files belonging to one persisted training run.
 use std::{
+    collections::BTreeMap,
     fs,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -8,15 +10,16 @@ use r2l_core::{
     env::EnvDescription,
     error::{Error, Result},
     models::ToSafetensors,
-    tensor::VecTensor,
+    tensor::{R2lTensor, VecTensor},
 };
-use r2l_distributions::learning_modules::SnapshotableLearningModule;
+use r2l_distributions::learning_modules::{
+    SnapshotableLearningModule, burn_lm::PolicyValueLearner,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use yaml_serde::to_string;
 
 use crate::{
-    TrainingProgress,
-    training::spec::{AlgorithmSpec, EvaluationSettings, NormalizerConfig},
+    InferencePolicy, TrainingProgress,
+    training::spec::{AlgorithmSpec, BackendConfig, EvaluationSettings, NormalizerConfig},
 };
 use crate::{
     csv_artifact::CsvArtifact,
@@ -27,105 +30,10 @@ use crate::{
 const EVALUATIONS_FILE: &str = "evaluations.csv";
 const ACTOR_FILE: &str = "actor.safetensors";
 const NORMALIZER_FILE: &str = "normalizer.yaml";
+const CHECKPOINTS: &str = "checkpoints";
+const MODEL: &str = "model.bpk";
 const BEST: &str = "best_policy";
 const SCORE: &str = "score.yaml";
-
-/// One evaluated actor and the observation statistics used with it.
-pub struct BestPolicyArtifacts {
-    pub best_reward: f32,
-    pub safetensor: Vec<u8>,
-    pub normalizer_snapshot: Option<NormalizerSnapshot>,
-}
-
-impl BestPolicyArtifacts {
-    fn open(dir: PathBuf, normalizer_config: &NormalizerConfig) -> Result<Option<Self>> {
-        if !dir.try_exists()? {
-            return Ok(None);
-        }
-        let best_reward: f32 = TrainingArtifacts::read_yaml(dir.join(SCORE))?;
-        let safetensor = fs::read(dir.join(ACTOR_FILE))?;
-        let normalizer_snapshot = if normalizer_config.enabled() {
-            Some(TrainingArtifacts::read_yaml(dir.join(NORMALIZER_FILE))?)
-        } else {
-            None
-        };
-        Ok(Some(Self {
-            best_reward,
-            safetensor,
-            normalizer_snapshot,
-        }))
-    }
-}
-
-/// An existing run directory and its immutable construction metadata.
-/// Includes the saved best policy when one exists.
-pub struct TrainingArtifacts {
-    root: PathBuf,
-    spec: AlgorithmSpec,
-    description: EnvDescription<VecTensor>,
-    pub best_policy: Option<BestPolicyArtifacts>,
-}
-
-impl TrainingArtifacts {
-    /// Creates a new run under an existing parent. An existing destination is an error.
-    pub fn create(
-        path: impl AsRef<Path>,
-        spec: &AlgorithmSpec,
-        description: &EnvDescription<VecTensor>,
-    ) -> Result<Self> {
-        let path = path.as_ref();
-        let spec_yaml = yaml_serde::to_string(spec).map_err(Error::wrap)?;
-        let env_yaml = yaml_serde::to_string(description).map_err(Error::wrap)?;
-        fs::create_dir(path)?;
-        fs::write(path.join("env.yaml"), env_yaml)?;
-        fs::write(path.join("spec.yaml"), spec_yaml)?;
-        Ok(Self {
-            best_policy: None,
-            root: path.canonicalize()?,
-            spec: spec.clone(),
-            description: description.clone(),
-        })
-    }
-
-    /// Reads the metadata and any saved best policy.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        let root = path.as_ref().canonicalize()?;
-        let spec: AlgorithmSpec = Self::read_yaml(root.join("spec.yaml"))?;
-        let dir = root.join(BEST);
-        let best_policy = BestPolicyArtifacts::open(dir, &spec.obs_normalizer_config)?;
-        Ok(Self {
-            best_policy,
-            spec,
-            description: Self::read_yaml(root.join("env.yaml"))?,
-            root,
-        })
-    }
-
-    fn read_yaml<T: DeserializeOwned>(path: PathBuf) -> Result<T> {
-        yaml_serde::from_reader(fs::File::open(path)?).map_err(Error::wrap)
-    }
-
-    fn write_yaml(path: PathBuf, value: &impl Serialize) -> Result<()> {
-        fs::write(path, yaml_serde::to_string(value).map_err(Error::wrap)?)?;
-        Ok(())
-    }
-
-    pub fn spec(&self) -> &AlgorithmSpec {
-        &self.spec
-    }
-
-    pub fn description(&self) -> &EnvDescription<VecTensor> {
-        &self.description
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.root
-    }
-
-    pub fn into_writer(self, settings: &TrainingArtifactsConfig) -> Result<ArtifactsWriter> {
-        ArtifactsWriter::open(self, settings)
-    }
-}
 
 /// Selects the artifacts produced during training and where they are written.
 #[derive(Clone, Serialize, Deserialize)]
@@ -134,11 +42,12 @@ pub struct TrainingArtifactsConfig {
     pub(crate) evaluation_results: bool,
     pub(crate) training_timings: bool,
     pub(crate) inference_artifacts: bool,
+    checkpoint_interval: Option<NonZeroUsize>,
     pub(crate) evaluation_settings: EvaluationSettings,
 }
 
 impl TrainingArtifactsConfig {
-    /// Creates a configuration that writes all supported training artifacts.
+    /// Enables evaluation results, timing records, and best-policy output.
     ///
     /// # Arguments
     ///
@@ -149,8 +58,22 @@ impl TrainingArtifactsConfig {
             evaluation_results: true,
             training_timings: true,
             inference_artifacts: true,
+            checkpoint_interval: None,
             evaluation_settings: EvaluationSettings::default(),
         }
+    }
+
+    /// Saves a Burn learner checkpoint after every `rollouts` completed training rollouts.
+    /// Checkpointing is disabled by default.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rollouts` is zero.
+    #[must_use]
+    pub fn with_checkpoint_interval(mut self, rollouts: usize) -> Self {
+        self.checkpoint_interval =
+            Some(NonZeroUsize::new(rollouts).expect("checkpoint interval must be positive"));
+        self
     }
 
     /// Sets whether evaluation results are written during training.
@@ -208,6 +131,160 @@ impl TrainingArtifactsConfig {
     }
 }
 
+/// One evaluated actor and the observation statistics used with it.
+pub struct BestPolicyArtifacts {
+    pub best_reward: f32,
+    pub safetensor: Vec<u8>,
+    pub normalizer_snapshot: Option<NormalizerSnapshot>,
+}
+
+impl BestPolicyArtifacts {
+    fn open(dir: PathBuf, normalizer_config: &NormalizerConfig) -> Result<Option<Self>> {
+        if !dir.try_exists()? {
+            return Ok(None);
+        }
+        let best_reward: f32 = TrainingArtifacts::read_yaml(dir.join(SCORE))?;
+        let safetensor = fs::read(dir.join(ACTOR_FILE))?;
+        let normalizer_snapshot = if normalizer_config.enabled() {
+            Some(TrainingArtifacts::read_yaml(dir.join(NORMALIZER_FILE))?)
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            best_reward,
+            safetensor,
+            normalizer_snapshot,
+        }))
+    }
+}
+
+/// Construction metadata and available checkpoint rollout numbers for one run.
+pub struct TrainingArtifacts {
+    root: PathBuf,
+    spec: AlgorithmSpec,
+    description: EnvDescription<VecTensor>,
+    checkpoints: BTreeMap<usize, PathBuf>,
+}
+
+impl TrainingArtifacts {
+    /// Creates a new run under an existing parent. An existing destination is an error.
+    pub fn create(
+        path: impl AsRef<Path>,
+        spec: &AlgorithmSpec,
+        description: &EnvDescription<VecTensor>,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let spec_yaml = yaml_serde::to_string(spec).map_err(Error::wrap)?;
+        let env_yaml = yaml_serde::to_string(description).map_err(Error::wrap)?;
+        fs::create_dir(path)?;
+        fs::write(path.join("env.yaml"), env_yaml)?;
+        fs::write(path.join("spec.yaml"), spec_yaml)?;
+        Ok(Self {
+            root: path.canonicalize()?,
+            spec: spec.clone(),
+            description: description.clone(),
+            checkpoints: BTreeMap::new(),
+        })
+    }
+
+    /// Opens the run metadata and indexes checkpoint directories without reading model weights.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let root = path.as_ref().canonicalize()?;
+        Ok(Self {
+            spec: Self::read_yaml(root.join("spec.yaml"))?,
+            description: Self::read_yaml(root.join("env.yaml"))?,
+            checkpoints: Self::discover_checkpoints(&root)?,
+            root,
+        })
+    }
+
+    fn discover_checkpoints(root: &Path) -> Result<BTreeMap<usize, PathBuf>> {
+        let mut checkpoints = BTreeMap::new();
+        let entries = match fs::read_dir(root.join(CHECKPOINTS)) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(checkpoints),
+            Err(err) => return Err(err.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(number) = name.to_str().and_then(|s| s.strip_prefix("rollout-")) else {
+                continue;
+            };
+            let Ok(rollout) = number.parse::<usize>() else {
+                continue;
+            };
+            if !entry.file_type()?.is_dir() || !entry.path().join(MODEL).try_exists()? {
+                continue;
+            }
+            if checkpoints.insert(rollout, entry.path()).is_some() {
+                return Err(Error::invalid_state(
+                    "open checkpoints",
+                    format!("duplicate rollout {rollout}"),
+                ));
+            }
+        }
+        Ok(checkpoints)
+    }
+
+    fn read_yaml<T: DeserializeOwned>(path: PathBuf) -> Result<T> {
+        yaml_serde::from_reader(fs::File::open(path)?).map_err(Error::wrap)
+    }
+
+    fn write_yaml(path: PathBuf, value: &impl Serialize) -> Result<()> {
+        fs::write(path, yaml_serde::to_string(value).map_err(Error::wrap)?)?;
+        Ok(())
+    }
+
+    pub fn spec(&self) -> &AlgorithmSpec {
+        &self.spec
+    }
+
+    pub fn description(&self) -> &EnvDescription<VecTensor> {
+        &self.description
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn into_writer(self, settings: &TrainingArtifactsConfig) -> Result<ArtifactsWriter> {
+        ArtifactsWriter::open(self, settings)
+    }
+
+    /// Saved rollout numbers in ascending order as of the last load.
+    pub fn checkpoint_rollouts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.checkpoints.keys().copied()
+    }
+
+    /// Loads the winning actor and its observation statistics for inference.
+    pub fn load_best_policy<T: R2lTensor>(&self) -> Result<InferencePolicy<T>> {
+        let policy =
+            BestPolicyArtifacts::open(self.root.join(BEST), &self.spec.obs_normalizer_config)?
+                .ok_or_else(|| {
+                    Error::invalid_state("load inference policy", "no best policy saved")
+                })?;
+        InferencePolicy::from_artifacts(self, policy)
+    }
+
+    /// Rebuilds the Burn learner and restores its policy, value network, and optimizer.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollout` - Saved rollout number returned by `checkpoint_rollouts`.
+    pub fn load_burn_learner(&self, rollout: usize) -> Result<PolicyValueLearner> {
+        let dir = self.checkpoints.get(&rollout).ok_or_else(|| {
+            Error::invalid_state(
+                "load Burn learner",
+                format!("no checkpoint for rollout {rollout}"),
+            )
+        })?;
+        self.spec
+            .try_burn_learner(&self.description)?
+            .load_weights(dir.join(MODEL))
+    }
+}
+
 struct BestPolicyWriter {
     directory: PathBuf,
     normalized: bool,
@@ -246,23 +323,26 @@ impl BestPolicyWriter {
     }
 }
 
-// we can make this stateful!
 struct CheckpointWriter {
     dir: PathBuf,
-    current_idx: usize,
+    interval: NonZeroUsize,
 }
 
 impl CheckpointWriter {
-    fn write<M: SnapshotableLearningModule>(
+    fn write(
         &self,
-        module: M,
-        state: TrainingProgress,
+        module: &impl SnapshotableLearningModule,
+        state: &TrainingProgress,
     ) -> Result<()> {
-        let directory = self.dir.join(format!("rollout-{}", self.current_idx));
-        fs::create_dir_all(&directory)?;
-        module.save_records(&directory)?;
-        let state = to_string(&state).map_err(Error::wrap)?;
-        fs::write(directory.join("state.yaml"), state)?;
+        let rollout = state.completed_rollouts();
+        if !rollout.is_multiple_of(self.interval.get()) {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)?;
+        let staging = tempfile::tempdir_in(&self.dir)?;
+        module.save_records(&staging.path().to_owned())?;
+        TrainingArtifacts::write_yaml(staging.path().join("state.yaml"), state)?;
+        fs::rename(staging.path(), self.dir.join(format!("rollout-{rollout}")))?;
         Ok(())
     }
 }
@@ -278,11 +358,35 @@ pub struct ArtifactsWriter {
 
 impl ArtifactsWriter {
     fn open(run: TrainingArtifacts, settings: &TrainingArtifactsConfig) -> Result<Self> {
-        let best_policy = settings.inference_artifacts.then(|| BestPolicyWriter {
-            directory: run.root.join(BEST),
-            normalized: run.spec.obs_normalizer_config.enabled(),
-            best_reward: run.best_policy.map(|policy| policy.best_reward),
-        });
+        let checkpoint_writer = if let Some(interval) = settings.checkpoint_interval {
+            if !matches!(run.spec.backend, BackendConfig::Burn(_)) {
+                return Err(Error::invalid_state(
+                    "enable checkpoints",
+                    "checkpoint writing currently requires Burn",
+                ));
+            }
+            Some(CheckpointWriter {
+                dir: run.root.join(CHECKPOINTS),
+                interval,
+            })
+        } else {
+            None
+        };
+        let best_policy = if settings.inference_artifacts {
+            let directory = run.root.join(BEST);
+            let best_reward = if directory.try_exists()? {
+                Some(TrainingArtifacts::read_yaml(directory.join(SCORE))?)
+            } else {
+                None
+            };
+            Some(BestPolicyWriter {
+                directory,
+                normalized: run.spec.obs_normalizer_config.enabled(),
+                best_reward,
+            })
+        } else {
+            None
+        };
         let evaluations = settings
             .evaluation_results
             .then(|| CsvArtifact::open(&run.root.join(EVALUATIONS_FILE)))
@@ -295,7 +399,7 @@ impl ArtifactsWriter {
             best_policy,
             evaluations,
             timings,
-            checkpoint_writer: None,
+            checkpoint_writer,
         })
     }
 
@@ -335,10 +439,10 @@ impl ArtifactsWriter {
 
     pub(crate) fn write_checkpoint<M: SnapshotableLearningModule>(
         &mut self,
-        module: M,
-        state: TrainingProgress,
+        module: &M,
+        state: &TrainingProgress,
     ) -> Result<()> {
-        if let Some(checkpoint_writer) = self.checkpoint_writer.as_mut() {
+        if let Some(checkpoint_writer) = &self.checkpoint_writer {
             checkpoint_writer.write(module, state)?;
         }
         Ok(())

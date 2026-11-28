@@ -15,6 +15,7 @@ use self::{
 };
 use super::progress::SharedTrainingProgress;
 use crate::sampler::RolloutSampler;
+use crate::training::checkpoint::CheckpointAgent;
 
 macro_rules! try_or_break {
     ($hooks:expr, $result:expr) => {
@@ -78,7 +79,7 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         HookResult::Break
     }
 
-    fn post_training_hook_inner<A: Agent<Actor: ToSafetensors>>(
+    fn post_training_hook_inner<A: Agent<Actor: ToSafetensors> + CheckpointAgent>(
         &mut self,
         runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> Result<HookResult, Error> {
@@ -96,6 +97,8 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         };
         let timing_records = self.timing_recorder.get_timing_records();
         self.artifacts.write_timing(timing_records)?;
+        self.artifacts
+            .write_checkpoint(runtime.agent.learner(), &self.progress.borrow())?;
         let progress_result = self.progress.borrow().progress_result();
         let command_result = self.command_handler.process_pending(runtime)?;
         let hook_eval_result = if let Some(evaluation_result) = eval_res
@@ -110,8 +113,8 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
     }
 }
 
-impl<A: Agent<Actor: ToSafetensors>, E: Env> OnPolicyAlgorithmHooks<A, RolloutSampler<E>>
-    for OnPolicyTrainingHooks<E>
+impl<A: Agent<Actor: ToSafetensors> + CheckpointAgent, E: Env>
+    OnPolicyAlgorithmHooks<A, RolloutSampler<E>> for OnPolicyTrainingHooks<E>
 {
     fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>) -> HookResult {
         self.timing_recorder.init();

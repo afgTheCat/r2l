@@ -14,13 +14,13 @@ run/
   env.yaml
   best_policy/                 # optional, updated on an improved evaluation
   checkpoints/
-    rollout-000042/
-      learner.bpk
+    rollout-42/
+      model.bpk
       state.yaml
 ```
 
 Each checkpoint belongs to the run that supplies its immutable `spec.yaml` and
-`env.yaml`. `learner.bpk` captures the **current** policy, value network,
+`env.yaml`. `model.bpk` captures the **current** policy, value network,
 optimizer records, and learning rates. The actor under `best_policy/` may come
 from an earlier rollout. Checkpoint creation should work even when evaluation
 and best-policy writing are disabled.
@@ -28,14 +28,12 @@ and best-policy writing are disabled.
 ## First milestone: restore the learner
 
 At a completed learning iteration, save the live Burn learner with
-`learner.to_snapshot().to_file(checkpoint_dir.join("learner.bpk"))?`. The file
+`learner.save_records(&checkpoint_dir)?`. The file
 supports both joint and split optimizers. On load, use the existing API:
 
 ```rust
 let run = TrainingArtifacts::load(run_dir)?;
-let learner = run.spec().try_burn_learner(run.description())?;
-let snapshot = PolicyValueLearnerSnapshot::from_file(checkpoint_dir.join("learner.bpk"))?;
-let learner = learner.load_snapshot(snapshot)?;
+let learner = run.load_burn_learner(42)?;
 ```
 
 The spec reconstructs the model architecture and optimizer configuration.

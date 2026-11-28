@@ -1,7 +1,7 @@
 //! Construction and execution of on-policy training runs.
 
 pub mod builder;
-mod checkpoint;
+pub(crate) mod checkpoint;
 mod resources;
 pub mod spec;
 
@@ -10,7 +10,7 @@ use r2l_core::{
     env::Env,
     error::Error,
     models::ToSafetensors,
-    on_policy::algorithm::{Agent, OnPolicyAlgorithm},
+    on_policy::algorithm::{Agent, OnPolicyAlgorithm, OnPolicyAlgorithmHooks},
 };
 use r2l_distributions::learning_modules::{
     burn_lm::PolicyValueLearner as BurnPolicyValueLearner,
@@ -30,12 +30,18 @@ pub type A2CCandle = A2C<CandlePolicyValueLearner, A2CLearningHook>;
 pub type A2CBurn = A2C<BurnPolicyValueLearner, A2CLearningHook>;
 
 /// A configured on-policy algorithm and its construction specification.
-pub struct Training<E: Env + 'static, A: Agent<Actor: ToSafetensors>> {
+pub struct Training<E: Env + 'static, A: Agent<Actor: ToSafetensors>>
+where
+    OnPolicyTrainingHooks<E>: OnPolicyAlgorithmHooks<A, RolloutSampler<E>>,
+{
     spec: AlgorithmSpec,
     algorithm: OnPolicyAlgorithm<A, RolloutSampler<E>, OnPolicyTrainingHooks<E>>,
 }
 
-impl<E: Env, A: Agent<Actor: ToSafetensors>> Training<E, A> {
+impl<E: Env, A: Agent<Actor: ToSafetensors>> Training<E, A>
+where
+    OnPolicyTrainingHooks<E>: OnPolicyAlgorithmHooks<A, RolloutSampler<E>>,
+{
     /// Original specification of this run.
     pub fn spec(&self) -> &AlgorithmSpec {
         &self.spec

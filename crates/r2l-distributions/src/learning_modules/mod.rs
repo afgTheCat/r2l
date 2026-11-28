@@ -28,3 +28,16 @@ impl<P: BurnPolicy> SnapshotableLearningModule for PolicyValueLearner<P> {
         self.load_snapshot(snapshot)
     }
 }
+
+impl<P, N> SnapshotableLearningModule for candle_lm::PolicyValueLearner<P, N>
+where
+    Self: OnPolicyLearner,
+{
+    fn save_records(&self, _directory: &PathBuf) -> Result<()> {
+        todo!("saving Candle learner checkpoints")
+    }
+
+    fn load_weights(self, _file: impl AsRef<Path>) -> Result<Self> {
+        todo!("loading Candle learner checkpoints")
+    }
+}

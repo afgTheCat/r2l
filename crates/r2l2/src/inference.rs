@@ -12,7 +12,7 @@ use r2l_distributions::learning_modules::burn_lm::BurnDistributionKind;
 use r2l_distributions::learning_modules::candle_lm::CandleDistributionKind;
 
 use crate::{
-    artifacts::TrainingArtifacts,
+    artifacts::{BestPolicyArtifacts, TrainingArtifacts},
     normalizer::{NormalizerMode, ObsNormalizer},
     training::spec::BackendConfig,
 };
@@ -62,14 +62,13 @@ impl<T: R2lTensor> InferencePolicy<T> {
     /// Returns an error if an artifact cannot be read or decoded or the configured model cannot be
     /// built.
     pub fn load(directory: impl AsRef<Path>) -> Result<Self, Error> {
-        Self::from_artifacts(TrainingArtifacts::load(directory)?)
+        TrainingArtifacts::load(directory)?.load_best_policy()
     }
 
-    fn from_artifacts(mut artifacts: TrainingArtifacts) -> Result<Self, Error> {
-        let policy = artifacts
-            .best_policy
-            .take()
-            .ok_or_else(|| Error::invalid_state("load inference policy", "no best policy saved"))?;
+    pub(crate) fn from_artifacts(
+        artifacts: &TrainingArtifacts,
+        policy: BestPolicyArtifacts,
+    ) -> Result<Self, Error> {
         let obs_normalizer = policy
             .normalizer_snapshot
             .map(|n| n.into_normalizer())
