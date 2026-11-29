@@ -140,8 +140,11 @@ impl TrainingArtifactsConfig {
 
 /// One evaluated actor and the observation statistics used with it.
 pub struct BestPolicyArtifacts {
+    /// Mean evaluation reward that selected this policy.
     pub best_reward: f32,
+    /// Serialized actor weights in safetensors format.
     pub safetensor: Vec<u8>,
+    /// Observation statistics paired with the actor when normalization was enabled.
     pub normalizer_snapshot: Option<NormalizerSnapshot>,
 }
 
@@ -175,6 +178,16 @@ pub struct TrainingArtifacts {
 
 impl TrainingArtifacts {
     /// Creates a new run under an existing parent. An existing destination is an error.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - New run directory under an existing parent.
+    /// * `spec` - Training specification written to `spec.yaml`.
+    /// * `description` - Environment spaces written to `env.yaml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if metadata serialization fails or the directory or files cannot be created or accessed.
     pub fn create(
         path: impl AsRef<Path>,
         spec: &AlgorithmSpec,
@@ -195,6 +208,15 @@ impl TrainingArtifacts {
     }
 
     /// Opens the run metadata and indexes checkpoint directories without reading model weights.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Run directory containing `spec.yaml` and `env.yaml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the metadata cannot be read or decoded, the checkpoint directory cannot be indexed,
+    /// or multiple checkpoint directories identify the same rollout.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let root = path.as_ref().canonicalize()?;
         Ok(Self {
@@ -243,18 +265,30 @@ impl TrainingArtifacts {
         Ok(())
     }
 
+    /// Returns the training specification stored with the run.
     pub fn spec(&self) -> &AlgorithmSpec {
         &self.spec
     }
 
+    /// Returns the saved observation and action spaces.
     pub fn description(&self) -> &EnvDescription<VecTensor> {
         &self.description
     }
 
+    /// Returns the canonical path to the run directory.
     pub fn path(&self) -> &Path {
         &self.root
     }
 
+    /// Opens the selected outputs in this run’s directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - Selects which outputs to write and the checkpoint interval.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if existing artifacts cannot be opened or validated, or if checkpointing is enabled for Candle.
     pub fn into_writer(self, settings: &TrainingArtifactsConfig) -> Result<ArtifactsWriter> {
         ArtifactsWriter::open(&self, settings)
     }
@@ -265,6 +299,10 @@ impl TrainingArtifacts {
     }
 
     /// Loads the winning actor and its observation statistics for inference.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the run has no saved best policy, its files are unreadable, or the actor cannot be reconstructed.
     pub fn load_best_policy<T: R2lTensor>(&self) -> Result<InferencePolicy<T>> {
         let policy =
             BestPolicyArtifacts::open(self.root.join(BEST), &self.spec.obs_normalizer_config)?
@@ -279,6 +317,10 @@ impl TrainingArtifacts {
     /// # Arguments
     ///
     /// * `rollout` - Saved rollout number returned by `checkpoint_rollouts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the backend is not Burn, the rollout is unavailable, or the learner or its records cannot be restored.
     pub fn load_burn_learner(&self, rollout: usize) -> Result<PolicyValueLearner> {
         self.spec
             .try_burn_learner(&self.description)?
