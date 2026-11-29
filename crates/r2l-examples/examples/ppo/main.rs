@@ -8,8 +8,13 @@ fn main() -> Result<(), Error> {
     // - Parameters of the model that was trained + the weights as a safetensor and the optional obs normalizer serialized
     // - Measurements on how the trained model perfoms after each training round
     // - Measurements on how long parts of the trainig run took
-    const ARTIFACT_DIR: &str = "runs/pendulum";
-    let artifacts_config = TrainingArtifactsConfig::new(ARTIFACT_DIR);
+    std::fs::create_dir_all("runs")?;
+    let directory = tempfile::Builder::new()
+        .prefix("pendulum-")
+        .tempdir_in("runs")?
+        .keep();
+    let artifact_dir = directory.join("training");
+    let artifacts_config = TrainingArtifactsConfig::new(&artifact_dir);
 
     // An environmnet builder how environments are to be constructed. Environment construction can
     // be elaborate (especially when working with external dependencies), so r2l opts to not pass
@@ -37,7 +42,7 @@ fn main() -> Result<(), Error> {
     // by constructing an InferenceRunner. InferenceRunner can single step or run episodes on the
     // environment it recieves.
     let env = GymEnv::new(ENV_NAME, Some("human".to_owned()))?;
-    let mut inference = InferenceRunner::load_from_env(ARTIFACT_DIR, env)?;
+    let mut inference = InferenceRunner::load_from_env(artifact_dir, env)?;
     for _ in 0..10 {
         inference.run_episode()?;
     }

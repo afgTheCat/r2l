@@ -41,6 +41,9 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          build-contexts: |
+            command_barrier=../command_barrier
+            bimodal_array=../bimodal-array
           file: benchmark/Dockerfile
           push: true
           tags: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.AR_REPOSITORY }}/r2l-benchmark:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -7,7 +7,10 @@
 - `OnPolicyAlgorithmHooks` controls initialization, stopping, evaluation, and
   shutdown.
 
-`OnPolicyAlgorithm` holds a runtime and a hook implementation. Its training
+`OnPolicyAlgorithm<A, S, H>` holds an agent and sampler in a runtime, alongside
+a hook implementation satisfying `OnPolicyAlgorithmHooks<A, S>`. Construct it
+with `OnPolicyAlgorithm::new(agent, sampler, hooks)`; `into_parts()` returns
+those components when execution is complete. Its training
 loop repeatedly collects rollouts, invokes the post-rollout hook, updates the
 agent, and invokes the post-training hook. A hook can stop the loop by returning
 `HookResult::Break`. The runtime converts actor and trajectory tensors through
@@ -21,20 +24,20 @@ The public traits and their method contracts are documented in the
 
 ## Samplers
 
-`r2l-sampler` provides two sampler implementations:
+The builders use `OnPolicySampler` with two collection strategies:
 
-- `DirectSampler` lets workers write transitions directly to output buffers;
-- `StagedSampler` receives transitions from workers and can update and apply
+- direct collection lets workers write transitions directly to output buffers;
+- staged collection receives transitions from workers and updates or applies
   clipped observation normalization before committing trajectories.
 
-Both samplers support `SamplerExecutionMode::SingleThreaded`, which steps
+Both strategies support `SamplerExecutionMode::SingleThreaded`, which steps
 environments on the current thread, and
 `SamplerExecutionMode::MultiThreaded`, which assigns each environment to a
 worker thread. Gymnasium environments still execute Python code under Python's
 interpreter lock, so threaded sampling should not be assumed to improve
 Gymnasium throughput.
 
-Rollout collection is hook-driven. The high-level algorithm builders expose
+The builders expose
 the standard policies through `with_rollout_steps` and
 `with_rollout_episodes`.
 
@@ -48,10 +51,11 @@ provides defaults for loss configuration, reporting, evaluation, and learning
 schedules.
 
 Applications construct complete runs with `PPOBuilder` or `A2CBuilder`.
-Backend and sampler choices change the concrete builder
-type while preserving the shared configuration. Applications that need custom
-agents, samplers, or hook compositions can use the lower-level traits from
-`r2l-core`, `r2l-agents`, and `r2l-sampler` directly.
+Backend choices change the concrete builder type while preserving
+the shared configuration. Observation normalization selects the collection strategy
+within the same sampler type. Applications that need custom
+agents, samplers, or hook compositions can use the traits in `r2l-core`,
+the agents in `r2l-agents`..
 
 ## PPO hooks
 

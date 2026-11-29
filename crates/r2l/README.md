@@ -5,7 +5,11 @@ High-level training builders and default hooks for `r2l`.
 The main entry points are `PPOBuilder` and `A2CBuilder`.
 They combine environment construction, rollout collection, a Candle or Burn
 learning module, scheduling, reporting, and optional policy evaluation with
-best-policy checkpointing.
+best-policy export and periodic Burn checkpoints.
+
+The prototype uses local checkouts of `command_barrier` and `bimodal-array`
+beside the workspace. The sampler requires the initializer API in the local
+`bimodal-array` checkout.
 
 Gymnasium support is opt-in and requires Python 3.11 or newer with the
 `gymnasium` package installed:

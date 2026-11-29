@@ -1,42 +1,50 @@
-use crate::{error::TensorError, tensor::R2lTensor};
+use serde::{Deserialize, Serialize};
+
+use crate::Shape;
+use crate::{
+    error::TensorError,
+    tensor::{R2lTensor, VecTensor},
+    utils::slice_mean,
+};
 
 type Result<T> = std::result::Result<T, TensorError>;
 
-/// Online per-element mean and variance for tensor samples.
-#[derive(Clone)]
-pub struct RunningMeanStd<T: R2lTensor> {
+/// Online per-element mean and variance stored as CPU tensors.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RunningMeanStd {
     /// Current per-element mean.
-    pub mean: T,
+    pub mean: VecTensor,
     /// Current per-element population variance.
-    pub var: T,
+    pub var: VecTensor,
     pub count: f32,
 }
 
 // mega simplified view
-impl<T: R2lTensor> RunningMeanStd<T> {
+impl RunningMeanStd {
     /// Creates zero-count statistics for tensors with `shape`.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// Returns an error if the tensor backend cannot create tensors with `shape`.
-    pub fn new(shape: Vec<usize>) -> Result<Self> {
-        let mean = T::zeros(shape.clone())?;
-        let var = T::zeros(shape)?;
-        Ok(Self {
+    /// Panics if [`VecTensor::zeros`] cannot create tensors with `shape`.
+    pub fn new(shape: impl Into<Shape>) -> Self {
+        let shape = shape.into();
+        let mean = VecTensor::zeros(shape.clone());
+        let var = VecTensor::zeros(shape);
+        Self {
             mean,
             var,
             count: 0.,
-        })
+        }
     }
 
-    pub fn build(mean: T, var: T, count: f32) -> Self {
+    pub fn build(mean: VecTensor, var: VecTensor, count: f32) -> Self {
         Self { mean, var, count }
     }
 
     fn update_from_moments(
         &mut self,
-        batch_mean: &T,
-        batch_var: &T,
+        batch_mean: &VecTensor,
+        batch_var: &VecTensor,
         batch_count: f32,
     ) -> Result<()> {
         if batch_count == 0.0 {
@@ -57,15 +65,28 @@ impl<T: R2lTensor> RunningMeanStd<T> {
         Ok(())
     }
 
-    /// Updates the statistics from a batch of tensors.
+    /// Updates the statistics after copying a batch of tensors to the CPU.
     ///
     /// # Errors
     ///
     /// Returns an error if the batch is empty or a tensor operation fails.
-    pub fn update(&mut self, t: &[T]) -> Result<()> {
-        let mean = T::mean_tensors(t)?;
-        let var = T::var_tensors(t)?;
-        self.update_from_moments(&mean, &var, t.len() as f32)
+    pub fn update<T: R2lTensor>(&mut self, tensors: &[T]) -> Result<()> {
+        let tensors = tensors
+            .iter()
+            .map(VecTensor::convert)
+            .collect::<Result<Vec<_>>>()?;
+        let sum = VecTensor::add_multiple(&tensors)?;
+        let len = tensors.len();
+        let [first, rest @ ..] = tensors.as_slice() else {
+            unreachable!("Summation would have failed by now, if the tesnors are of length 0");
+        };
+        let mean = sum.mul_scalar(1f32 / len as f32)?;
+        let sub_mean_sqr = |t: &VecTensor| t.sub(&mean)?.sqr();
+        let diffs_sqr_sum = rest.iter().try_fold(sub_mean_sqr(first)?, |sum, tensor| {
+            sum.add(&sub_mean_sqr(tensor)?)
+        })?;
+        let var = diffs_sqr_sum.mul_scalar(1f32 / tensors.len() as f32)?;
+        self.update_from_moments(&mean, &var, tensors.len() as f32)
     }
 
     /// Converts flat samples to tensors and updates the statistics.
@@ -76,14 +97,14 @@ impl<T: R2lTensor> RunningMeanStd<T> {
     pub fn update_from_vec(&mut self, t: &[Vec<f32>]) -> Result<()> {
         let t = t
             .iter()
-            .map(|t| T::from_slice_and_shape(t, self.mean.to_shape()))
+            .map(|t| VecTensor::from_slice_and_shape(t, self.mean.to_shape()))
             .collect::<Result<Vec<_>>>()?;
         self.update(&t)
     }
 }
 
 /// Running mean and variance for scalar `f32` samples.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunningMeanStdF32 {
     /// Current scalar mean.
     pub mean: f32,
@@ -99,6 +120,16 @@ impl Default for RunningMeanStdF32 {
 }
 
 impl RunningMeanStdF32 {
+    /// Whether the statistics contain finite moments and a nonnegative count and variance.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.mean.is_finite()
+            && self.var.is_finite()
+            && self.var >= 0.0
+            && self.count.is_finite()
+            && self.count >= 0.0
+    }
+
     /// Creates scalar running statistics with a small initial sample count.
     #[must_use]
     pub fn new() -> Self {
@@ -140,7 +171,7 @@ impl RunningMeanStdF32 {
             return;
         }
         let batch_count = samples.len() as f32;
-        let batch_mean = samples.iter().sum::<f32>() / batch_count;
+        let batch_mean = slice_mean(samples);
         let batch_var = samples
             .iter()
             .map(|sample| (*sample - batch_mean).powi(2))

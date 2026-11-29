@@ -1,139 +1,29 @@
-use std::path::{Path, PathBuf};
+//! Loading and running a saved inference policy.
 
-use burn::backend::NdArray;
+use std::path::Path;
+
+use burn::tensor::Device as BurnDevice;
 use candle_core::DType;
 use candle_nn::VarBuilder;
-use r2l_burn::distributions::BurnPolicyKind;
-use r2l_candle::distributions::CandlePolicyKind;
 use r2l_core::{
-    ActorWrapper,
-    env::{Env, normalizer::ClippedNormalizer},
-    error::{BoxedError, BrokenArtifact, Error},
-    models::Actor,
-    rng::sample_u64,
-    tensor::R2lTensor,
+    ActorWrapper, env::Env, error::Error, models::Actor, rng::sample_u64, tensor::R2lTensor,
 };
-use serde::{Deserialize, Serialize};
+use r2l_distributions::learning_modules::burn_lm::BurnDistributionKind;
+use r2l_distributions::learning_modules::candle_lm::CandleDistributionKind;
 
-use crate::builders::{
-    BurnBackendConfig, CandleBackend, normalizer::NormalizerBuilder, policy::PolicyBuilder,
+use crate::{
+    artifacts::{BestPolicyArtifacts, TrainingArtifacts},
+    normalizer::{NormalizerMode, ObsNormalizer},
+    training::spec::BackendConfig,
 };
-
-pub(crate) const INFERENCE_CONFIG_FILE: &str = "inference.yaml";
-pub(crate) const ACTOR_FILE: &str = "actor.safetensors";
-pub(crate) const NORMALIZER_FILE: &str = "normalizer.yaml";
-
-struct ArtifactFile {
-    path: PathBuf,
-    artifact_type: &'static str,
-}
-
-impl ArtifactFile {
-    fn new(path: PathBuf, artifact_type: &'static str) -> Self {
-        Self {
-            path,
-            artifact_type,
-        }
-    }
-
-    fn read(&self) -> Result<Vec<u8>, Error> {
-        std::fs::read(&self.path).map_err(|error| self.read_error(error))
-    }
-
-    fn read_to_string(&self) -> Result<String, Error> {
-        std::fs::read_to_string(&self.path).map_err(|error| self.read_error(error))
-    }
-
-    fn read_error(&self, error: std::io::Error) -> Error {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            BrokenArtifact::Missing {
-                path: self.path.clone(),
-                artifact_type: self.artifact_type.into(),
-            }
-            .into()
-        } else {
-            Error::wrap(error)
-        }
-    }
-
-    fn decode_error(&self, source: BoxedError) -> Error {
-        BrokenArtifact::Decode {
-            path: self.path.clone(),
-            artifact_type: self.artifact_type.into(),
-            source,
-        }
-        .into()
-    }
-}
-
-/// Observation processing applied during inference.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) enum InferenceObservationMode {
-    /// Uses observations exactly as produced by the environment.
-    Raw,
-    /// Applies observation normalization using separately stored statistics.
-    Normalized,
-}
-
-/// Backend used to construct the inference policy.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum InferenceBackend {
-    /// Candle backend configuration.
-    Candle(CandleBackend),
-    /// Default Burn backend configuration.
-    Burn(BurnBackendConfig),
-}
-
-/// Serializable recipe for reconstructing an inference runtime.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct InferenceConfig {
-    policy_builder: PolicyBuilder,
-    observation_mode: InferenceObservationMode,
-    backend: InferenceBackend,
-}
-
-impl InferenceConfig {
-    /// Creates an inference configuration.
-    pub(crate) fn new(
-        policy_builder: PolicyBuilder,
-        observation_mode: InferenceObservationMode,
-        backend: InferenceBackend,
-    ) -> Self {
-        Self {
-            policy_builder,
-            observation_mode,
-            backend,
-        }
-    }
-
-    /// Writes this configuration to `inference.yaml` in `inference_dir`.
-    pub(crate) fn write_to_dir(&self, inference_dir: impl AsRef<Path>) -> Result<(), Error> {
-        let inference_dir = inference_dir.as_ref();
-        std::fs::create_dir_all(inference_dir).map_err(Error::wrap)?;
-        let serialized = yaml_serde::to_string(self).map_err(Error::wrap)?;
-        std::fs::write(inference_dir.join(INFERENCE_CONFIG_FILE), serialized)
-            .map_err(Error::wrap)?;
-        Ok(())
-    }
-
-    /// Loads `inference.yaml` from `inference_dir`.
-    pub(crate) fn load_from_dir(inference_dir: impl AsRef<Path>) -> Result<Self, Error> {
-        let artifact = ArtifactFile::new(
-            inference_dir.as_ref().join(INFERENCE_CONFIG_FILE),
-            "inference configuration",
-        );
-        let serialized = artifact.read_to_string()?;
-        yaml_serde::from_str(&serialized).map_err(|error| artifact.decode_error(Box::new(error)))
-    }
-}
 
 /// Backend-independent actor adapted to an environment tensor type.
 #[derive(Debug, Clone)]
 enum InferenceActor<T: R2lTensor> {
     /// Candle-backed inference actor.
-    Candle(ActorWrapper<CandlePolicyKind, T>),
+    Candle(ActorWrapper<CandleDistributionKind, T>),
     /// Burn-backed inference actor.
-    Burn(Box<ActorWrapper<BurnPolicyKind<NdArray>, T>>),
+    Burn(Box<ActorWrapper<BurnDistributionKind, T>>),
 }
 
 impl<T: R2lTensor> Actor for InferenceActor<T> {
@@ -156,7 +46,7 @@ impl<T: R2lTensor> Actor for InferenceActor<T> {
 
 /// A loaded policy that applies its saved observation preprocessing before inference.
 pub struct InferencePolicy<T: R2lTensor> {
-    obs_normalizer: Option<ClippedNormalizer<T>>,
+    obs_normalizer: Option<ObsNormalizer>,
     actor: InferenceActor<T>,
 }
 
@@ -165,50 +55,46 @@ impl<T: R2lTensor> InferencePolicy<T> {
     ///
     /// # Arguments
     ///
-    /// * `directory` - Directory containing the saved inference configuration and model artifacts.
+    /// * `directory` - Run directory containing the training metadata and saved best policy.
     ///
     /// # Errors
     ///
     /// Returns an error if an artifact cannot be read or decoded or the configured model cannot be
     /// built.
     pub fn load(directory: impl AsRef<Path>) -> Result<Self, Error> {
-        let directory = directory.as_ref();
-        let config = InferenceConfig::load_from_dir(directory)?;
-        let obs_normalizer = match config.observation_mode {
-            InferenceObservationMode::Raw => None,
-            InferenceObservationMode::Normalized => {
-                let artifact =
-                    ArtifactFile::new(directory.join(NORMALIZER_FILE), "observation normalizer");
-                let serialized = artifact.read_to_string()?;
-                let normalizer_builder: NormalizerBuilder = yaml_serde::from_str(&serialized)
-                    .map_err(|error| artifact.decode_error(Box::new(error)))?;
-                Some(normalizer_builder.into_normalizer()?)
-            }
-        };
-        let actor_artifact = ArtifactFile::new(directory.join(ACTOR_FILE), "actor");
-        let actor_bytes = actor_artifact.read()?;
-        let actor = match config.backend {
-            InferenceBackend::Candle(backend) => {
+        TrainingArtifacts::load(directory)?.load_best_policy()
+    }
+
+    pub(crate) fn from_artifacts(
+        artifacts: &TrainingArtifacts,
+        policy: BestPolicyArtifacts,
+    ) -> Result<Self, Error> {
+        let obs_normalizer = policy
+            .normalizer_snapshot
+            .map(|n| n.into_normalizer())
+            .transpose()?
+            .map(|n| n.with_mode(NormalizerMode::ReadOnly));
+        let actor_bytes = policy.safetensor;
+        let actor = match artifacts.spec().backend {
+            BackendConfig::Candle(device) => {
+                let device = device.build()?;
                 let var_builder =
-                    VarBuilder::from_buffered_safetensors(actor_bytes, DType::F32, &backend.device)
-                        .map_err(|error| actor_artifact.decode_error(Box::new(error)))?;
-                let actor = CandlePolicyKind::build(
-                    config.policy_builder.action_space.convert::<T>()?,
-                    &var_builder,
-                    &config.policy_builder.hidden_layers,
-                    config.policy_builder.observation_size,
-                    config.policy_builder.activation_function,
-                    config.policy_builder.log_std_init,
-                )
-                .map_err(|error| actor_artifact.decode_error(Box::new(error)))?;
+                    VarBuilder::from_buffered_safetensors(actor_bytes, DType::F32, &device)?;
+                let actor = artifacts
+                    .spec()
+                    .learner_config
+                    .policy_config
+                    .build_candle(artifacts.description(), &var_builder)?;
                 InferenceActor::Candle(ActorWrapper::new(actor))
             }
-            InferenceBackend::Burn(_) => {
-                let actor = config
-                    .policy_builder
-                    .build_burn::<NdArray, T>()?
+            BackendConfig::Burn(_) => {
+                let actor = artifacts
+                    .spec()
+                    .learner_config
+                    .policy_config
+                    .build_burn(artifacts.description(), &BurnDevice::flex())?
                     .load_from_bytes(actor_bytes)
-                    .map_err(|error| actor_artifact.decode_error(Box::new(error)))?;
+                    .map_err(Error::wrap)?;
                 InferenceActor::Burn(Box::new(ActorWrapper::new(actor)))
             }
         };
@@ -288,7 +174,7 @@ impl<E: InferenceEnv> InferenceRunner<E> {
     ///
     /// # Arguments
     ///
-    /// * `directory` - Directory containing the saved inference configuration and model artifacts.
+    /// * `directory` - Run directory containing the training metadata and saved best policy.
     /// * `inference_env` - External system in which the loaded policy will run.
     /// * `initial_observation` - Raw observation from which inference starts.
     ///
@@ -339,7 +225,7 @@ impl<E: Env> InferenceRunner<E> {
     ///
     /// # Arguments
     ///
-    /// * `directory` - Directory containing the saved inference configuration and model artifacts.
+    /// * `directory` - Run directory containing the training metadata and saved best policy.
     /// * `env` - Environment in which the loaded policy will run.
     ///
     /// # Errors
