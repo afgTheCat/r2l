@@ -30,6 +30,7 @@ use crate::{
 const EVALUATIONS_FILE: &str = "evaluations.csv";
 const ACTOR_FILE: &str = "actor.safetensors";
 const NORMALIZER_FILE: &str = "normalizer.yaml";
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CheckpointState {
     pub progress: TrainingProgress,

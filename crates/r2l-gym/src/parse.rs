@@ -25,10 +25,8 @@ pub(crate) fn parse_gym_space(
     } else if is_space("MultiDiscrete")? {
         let nvec = space.getattr("nvec")?;
         let shape: Vec<usize> = nvec.getattr("shape")?.extract()?;
-        let nvec: Vec<usize> = flatten_extract(&nvec)?;
-        let nvec = nvec.into_iter().map(|n| n as f32).collect();
         Ok(Space::MultiDiscrete {
-            nvec: VecTensor::new(nvec, shape.clone())?,
+            nvec: flatten_extract(&nvec)?,
             shape: shape.into(),
         })
     } else if is_space("MultiBinary")? {

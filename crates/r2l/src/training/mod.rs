@@ -60,4 +60,8 @@ where
     pub fn train(&mut self) -> Result<(), Error> {
         self.algorithm.train()
     }
+
+    pub fn sampler(&self) -> &RolloutSampler<E> {
+        &self.algorithm.runtime.sampler
+    }
 }

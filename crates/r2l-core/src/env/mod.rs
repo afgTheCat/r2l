@@ -22,8 +22,8 @@ pub enum Space<T: R2lTensor> {
     },
     /// Multiple discrete spaces packed into one tensor.
     MultiDiscrete {
-        /// Number of categories for each discrete dimension.
-        nvec: T,
+        /// Category counts in flattened order, one per element of `shape`.
+        nvec: Vec<usize>,
         /// Tensor shape of the discrete dimensions.
         shape: Shape,
     },
@@ -53,7 +53,7 @@ impl<T: R2lTensor> Space<T> {
                 shape: shape.clone(),
             },
             Self::MultiDiscrete { nvec, shape } => Space::MultiDiscrete {
-                nvec: U::convert(nvec)?,
+                nvec: nvec.clone(),
                 shape: shape.clone(),
             },
             Self::MultiBinary { shape } => Space::MultiBinary {

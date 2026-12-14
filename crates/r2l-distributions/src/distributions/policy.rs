@@ -63,24 +63,28 @@ impl<N: Network<Tensor: DistributionTensor> + Sync, P: TensorParameter<N::Tensor
             Space::MultiBinary { shape } => {
                 Self::MultiBernoulli(MultiBernoulli::new(network(prefix, shape.num_elements())?)?)
             }
-            Space::MultiDiscrete { nvec, .. } => {
-                let counts = nvec.to_vec()?;
-                if counts.is_empty()
-                    || counts
-                        .iter()
-                        .any(|n| !n.is_finite() || *n < 1.0 || n.fract() != 0.0)
-                {
+            Space::MultiDiscrete { nvec, shape } => {
+                if nvec.len() != shape.num_elements() || nvec.is_empty() || nvec.contains(&0) {
                     return Err(Error::invalid_parameter(
                         "category counts",
-                        "positive integers",
-                        format!("{counts:?}"),
+                        format!(
+                            "one positive count per element of {shape:?}, at least one in total"
+                        ),
+                        format!("{nvec:?}"),
                     ));
                 }
-                let counts: Vec<_> = counts.into_iter().map(|n| n as usize).collect();
-                Self::MultiCategorical(MultiCategorical::new(
-                    network(prefix, counts.iter().sum())?,
-                    counts,
-                )?)
+                let width = nvec
+                    .iter()
+                    .copied()
+                    .try_fold(0usize, usize::checked_add)
+                    .ok_or_else(|| {
+                        Error::invalid_parameter(
+                            "category counts",
+                            "a sum that fits in usize",
+                            format!("{nvec:?}"),
+                        )
+                    })?;
+                Self::MultiCategorical(MultiCategorical::new(network(prefix, width)?, nvec)?)
             }
             Space::Dict(spaces) => Self::from_space_at(
                 Space::Tuple(spaces.into_values().collect()),
