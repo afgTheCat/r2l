@@ -158,7 +158,12 @@ impl<E: Env> InferenceEnv for E {
     type Tensor = E::Tensor;
 
     fn step(&mut self, action: Self::Tensor) -> Result<Self::Tensor, Error> {
-        Ok(self.step(action)?.state)
+        let snapshot = self.step(action)?;
+        if snapshot.terminated || snapshot.truncated {
+            self.reset(sample_u64())
+        } else {
+            Ok(snapshot.state)
+        }
     }
 }
 

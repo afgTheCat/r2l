@@ -1,5 +1,5 @@
 //! Typed PPO and A2C builders for Candle and Burn.
-use std::{num::NonZeroUsize, sync::mpsc::Sender};
+use std::{num::NonZeroUsize, path::PathBuf, sync::mpsc::Sender};
 
 use r2l_core::{
     env::{Env, EnvBuilderType, EnvDescription},
@@ -50,6 +50,7 @@ pub struct OnPolicyBuilder<E: Env + 'static, ALG> {
     spec: AlgorithmSpec,
     env_builder: EnvBuilderType<E>,
     resources: Resources,
+    initial_weights: Option<PathBuf>,
     _algorithm: ALG,
 }
 
@@ -79,11 +80,11 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         Error,
     > {
         let Some((run, rollout)) = checkpoint else {
-            return Ok((
-                self.spec.try_burn_learner(description)?,
-                None,
-                self.artifacts(description)?,
-            ));
+            let mut learner = self.spec.try_burn_learner(description)?;
+            if let Some(path) = &self.initial_weights {
+                learner = learner.load_model_weights(path)?;
+            }
+            return Ok((learner, None, self.artifacts(description)?));
         };
         if yaml_serde::to_value(&self.spec).map_err(Error::wrap)?
             != yaml_serde::to_value(run.spec()).map_err(Error::wrap)?
@@ -715,6 +716,7 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
             spec: self.spec,
             env_builder: self.env_builder,
             resources: self.resources,
+            initial_weights: None,
             _algorithm: marker,
         }
     }
@@ -749,6 +751,7 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: CandlePPO,
         })
     }
@@ -777,6 +780,7 @@ impl<E: Env> OnPolicyBuilder<E, CandlePPO> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: CandlePPO,
         })
     }
@@ -894,6 +898,7 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: BurnPPO,
         })
     }
@@ -911,7 +916,7 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
 
     /// Selects Burn, preserving the algorithm configuration.
     pub fn with_burn(self) -> OnPolicyBuilder<E, BurnPPO> {
-        self.select_backend(BackendConfig::Burn(BurnBackendConfig), BurnPPO)
+        self
     }
 
     /// Sets the maximum PPO epochs performed for each rollout.
@@ -958,6 +963,17 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
         self
     }
 
+    /// Initializes a fresh run with the policy and value parameters from a Burn checkpoint.
+    /// The optimizer, learning rate, normalizers, and progress use the new run's settings.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Path to a checkpoint's `model.bpk` file with matching policy and value networks.
+    pub fn with_initial_weights(mut self, path: impl Into<PathBuf>) -> Self {
+        self.initial_weights = Some(path.into());
+        self
+    }
+
     /// Builds the configured Burn PPO training run.
     ///
     /// # Errors
@@ -976,12 +992,18 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     ///
     /// # Errors
     ///
-    /// Returns an error if restoration or environment construction fails.
+    /// Returns an error if initial weights were also requested, or if restoration or environment construction fails.
     pub fn resume(
         self,
         run: &TrainingArtifacts,
         rollout: usize,
     ) -> Result<Training<E, crate::PPOBurn>, Error> {
+        if self.initial_weights.is_some() {
+            return Err(Error::invalid_state(
+                "resume training",
+                "initial weights apply only to a fresh run",
+            ));
+        }
         self.build_or_resume(Some((run, rollout)))
     }
 
@@ -1039,6 +1061,7 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: CandleA2C,
         })
     }
@@ -1063,6 +1086,7 @@ impl<E: Env> OnPolicyBuilder<E, CandleA2C> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: CandleA2C,
         })
     }
@@ -1136,6 +1160,7 @@ impl<E: Env> OnPolicyBuilder<E, BurnA2C> {
                 log_progress: true,
                 on_policy_control_endpoint: None,
             },
+            initial_weights: None,
             _algorithm: BurnA2C,
         })
     }

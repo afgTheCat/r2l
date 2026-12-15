@@ -242,10 +242,7 @@ impl PolicyValueLearnerSnapshot {
     /// Returns an error if the file is missing, malformed, or has an invalid optimizer layout.
     pub fn from_file(file: impl AsRef<Path>) -> Result<Self> {
         let reader = burn_pack::Reader::from_file(file).map_err(Error::wrap)?;
-        let model = ModuleRecord::from_bytes(Bytes::from_bytes_vec(
-            reader.tensor_data("model").map_err(Error::wrap)?,
-        ))
-        .map_err(Error::wrap)?;
+        let model = Self::read_model(&reader)?;
         let record = |name| {
             OptimizerRecord::from_bytes(Bytes::from_bytes_vec(
                 reader.tensor_data(name).map_err(Error::wrap)?,
@@ -280,6 +277,13 @@ impl PolicyValueLearnerSnapshot {
             }
         };
         Ok(Self { model, optimizer })
+    }
+
+    fn read_model(reader: &burn_pack::Reader) -> Result<ModuleRecord> {
+        ModuleRecord::from_bytes(Bytes::from_bytes_vec(
+            reader.tensor_data("model").map_err(Error::wrap)?,
+        ))
+        .map_err(Error::wrap)
     }
 
     /// Saves model and optimizer records in a Burnpack snapshot file.
@@ -461,6 +465,17 @@ impl<P: BurnPolicy> PolicyValueLearner<P> {
             model: self.model.clone().into_record(),
             optimizer: self.optimizer.to_snapshot(),
         }
+    }
+
+    /// Loads the policy and value parameters from a learner checkpoint.
+    ///
+    /// # Errors
+    /// Returns an error if the model record cannot be read or is incompatible.
+    pub fn load_model_weights(mut self, file: impl AsRef<Path>) -> Result<Self> {
+        let reader = burn_pack::Reader::from_file(file).map_err(Error::wrap)?;
+        let model = PolicyValueLearnerSnapshot::read_model(&reader)?;
+        self.model = self.model.try_load_record(model).map_err(Error::wrap)?;
+        Ok(self)
     }
 
     /// Restores a snapshot into matching model and optimizer configurations.

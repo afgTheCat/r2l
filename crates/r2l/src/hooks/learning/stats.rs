@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 pub(crate) fn mean(numbers: impl ExactSizeIterator<Item = f32>) -> f32 {
     let count = numbers.len();
     numbers.sum::<f32>() / count as f32
@@ -44,7 +46,7 @@ fn fmt_rollout_stats(
 ///
 /// These statistics are collected during one A2C learning pass and reported by
 /// the default A2C hook.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct A2CMinibatchStats {
     /// Entropy regularization term computed for the batch.
     pub entropy_loss: f32,
@@ -58,7 +60,7 @@ pub struct A2CMinibatchStats {
 ///
 /// These statistics include the collected [`A2CMinibatchStats`] together with
 /// rollout-level summaries such as average reward and learning rate.
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct A2CRolloutStats {
     /// Planned number of rollouts, when it can be determined before training.
     pub total_rollouts: Option<usize>,
@@ -116,7 +118,7 @@ impl std::fmt::Display for A2CRolloutStats {
 ///
 /// These statistics are collected during one PPO epoch and reported by the
 /// default PPO hook.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PPOMinibatchStats {
     /// Fraction of samples whose probability ratio exceeded the clip range.
     pub clip_fraction: f32,
@@ -135,7 +137,7 @@ pub struct PPOMinibatchStats {
 /// These statistics include the [`PPOMinibatchStats`] collected across PPO
 /// epochs together with rollout-level summaries such as average reward and
 /// learning rate.
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct PPORolloutStats {
     /// Planned number of rollouts, when it can be determined before training.
     pub total_rollouts: Option<usize>,
