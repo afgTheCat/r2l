@@ -5,25 +5,25 @@ use r2l_core::{
     buffers::TrajectoryBatch,
     error::{Error, ResourceInterrupted, Result},
     tensor::R2lTensor,
-    utils::slice_mean,
 };
 
 use crate::{
-    EvaluationResult, RolloutStats, TimingRecord, TrainingResult, artifacts::ArtifactsWriter,
+    EvaluationResult, RolloutReport, RolloutStats, TimingStats, artifacts::ArtifactsWriter,
     hooks::progress::TrainingState,
 };
 
-pub(crate) struct TrainingReporter {
-    tx: Option<Sender<TrainingResult>>,
+pub(crate) struct RolloutReporter {
+    tx: Option<Sender<RolloutReport>>,
     log_progress: bool,
     unfinished_episode_rewards: Vec<f32>,
-    latest_average_reward: f32,
+    completed_episodes: usize,
+    average_reward: Option<f32>,
 }
 
-impl TrainingReporter {
+impl RolloutReporter {
     pub(crate) fn new(
         log_progress: bool,
-        tx: Option<Sender<TrainingResult>>,
+        tx: Option<Sender<RolloutReport>>,
         serialize_results: bool,
         n_envs: NonZeroUsize,
     ) -> Option<Self> {
@@ -31,7 +31,8 @@ impl TrainingReporter {
             tx,
             log_progress,
             unfinished_episode_rewards: vec![0.; n_envs.get()],
-            latest_average_reward: 0.,
+            completed_episodes: 0,
+            average_reward: None,
         })
     }
 
@@ -39,36 +40,38 @@ impl TrainingReporter {
         &mut self,
         batches: &[B],
     ) {
-        let mut completed_episode_rewards = vec![];
+        let mut total_reward = 0.;
+        self.completed_episodes = 0;
         for (running_reward, batch) in self.unfinished_episode_rewards.iter_mut().zip(batches) {
             for (reward, done) in izip!(batch.iter_rewards(), batch.iter_dones()) {
                 *running_reward += reward;
                 if done {
-                    completed_episode_rewards.push(*running_reward);
+                    total_reward += *running_reward;
+                    self.completed_episodes += 1;
                     *running_reward = 0.;
                 }
             }
         }
-        if !completed_episode_rewards.is_empty() {
-            self.latest_average_reward = slice_mean(&completed_episode_rewards);
-        }
+        self.average_reward =
+            (self.completed_episodes > 0).then(|| total_reward / self.completed_episodes as f32);
     }
 
     pub(super) fn report(
         &self,
         state: &mut TrainingState,
         evaluation: Option<EvaluationResult>,
-        timing: Option<TimingRecord>,
+        timing: Option<TimingStats>,
         artifacts: &mut ArtifactsWriter,
     ) -> Result<()> {
         let learning = state.learning_stats.take().ok_or_else(|| {
             Error::invalid_state("report training result", "missing learning statistics")
         })?;
-        let result = TrainingResult {
+        let result = RolloutReport {
             rollout: RolloutStats {
                 rollout_idx: state.progress.completed_rollouts(),
                 total_rollouts: state.progress.total_rollouts(),
-                average_reward: self.latest_average_reward,
+                completed_episodes: self.completed_episodes,
+                average_reward: self.average_reward,
             },
             learning,
             evaluation,

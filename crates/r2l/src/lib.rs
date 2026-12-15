@@ -25,12 +25,12 @@ pub use hooks::on_policy::{
     OnPolicyHooks, OnPolicyTrainingHooks,
     commands::{OnPolicyControlEndpoint, OnPolicyControlHandle},
     evaluation::EvaluationResult,
-    timing::TimingRecord,
+    timing::TimingStats,
 };
 pub use hooks::progress::{TrainingLimit, TrainingProgress};
 pub use hooks::stats::{
-    A2CMinibatchStats, A2CTrainingResult, LearningStats, PPOMinibatchStats, PPOTrainingResult,
-    RolloutStats, TrainingResult,
+    A2CLearningStats, A2CMinibatchStats, LearningStats, PPOLearningStats, PPOMinibatchStats,
+    RolloutReport, RolloutStats,
 };
 pub use optimizer::{AdamWConfig, GradientClippingConfig, LearningRateSchedule};
 pub use training::{

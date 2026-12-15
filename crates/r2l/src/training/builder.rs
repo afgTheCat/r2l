@@ -21,7 +21,7 @@ use crate::{
     TrainingLimit,
 };
 use crate::{
-    EvaluationSettings, TrainingResult,
+    EvaluationSettings, RolloutReport,
     artifacts::{ArtifactsWriter, TrainingArtifacts},
     hooks::progress::SharedTrainingState,
 };
@@ -30,7 +30,7 @@ use crate::{
     hooks::on_policy::{
         commands::OnPolicyCommandHandler,
         evaluation::{BestPolicyEvaluator, ScheduledEvaluator},
-        reporter::TrainingReporter,
+        reporter::RolloutReporter,
     },
     normalizer::{NormalizerMode, ObsNormalizer},
     sampler::RolloutSampler,
@@ -150,7 +150,7 @@ impl<E: Env + 'static, ALG> OnPolicyBuilder<E, ALG> {
         artifacts: ArtifactsWriter,
     ) -> Result<OnPolicyTrainingHooks<E>, Error> {
         let evaluator = self.build_evaluator(&artifacts, obs_normalizer)?;
-        let reporter = TrainingReporter::new(
+        let reporter = RolloutReporter::new(
             self.resources.log_progress,
             self.resources.result_sender.take(),
             artifacts.records_results(),
@@ -277,7 +277,7 @@ impl<E: Env, ALG> OnPolicyBuilder<E, ALG> {
     /// # Arguments
     ///
     /// * `sender` - Channel receiving the same results as the optional JSONL file.
-    pub fn with_result_sender(mut self, sender: Sender<TrainingResult>) -> Self {
+    pub fn with_result_sender(mut self, sender: Sender<RolloutReport>) -> Self {
         self.resources.result_sender = Some(sender);
         self
     }
@@ -957,7 +957,8 @@ impl<E: Env> OnPolicyBuilder<E, BurnPPO> {
     ///
     /// # Arguments
     ///
-    /// * `path` - Path to a checkpoint's `model.bpk` file with matching policy and value networks.
+    /// * `path` - Path from [`TrainingArtifacts::checkpoint_weights`] or another Burn checkpoint
+    ///   file with matching policy and value networks.
     pub fn with_initial_weights(mut self, path: impl Into<PathBuf>) -> Self {
         self.initial_weights = Some(path.into());
         self

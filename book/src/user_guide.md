@@ -109,10 +109,14 @@ runs/pendulum
 └── results.jsonl
 ```
 
-Each line in `results.jsonl` contains one `TrainingResult` for a completed
+Each line in `results.jsonl` contains one `RolloutReport` for a completed
 update. It includes rollout progress and rewards, the PPO or A2C minibatch
 statistics, and optional evaluation and timing records. To read a line,
-use `serde_json::from_str::<r2l::TrainingResult>(line)`.
+use `serde_json::from_str::<r2l::RolloutReport>(line)`.
+
+`rollout.completed_episodes` counts episodes that ended during this rollout.
+`rollout.average_reward` averages their full rewards, including steps from earlier
+rollouts. When no episode finishes, the average is `None` in Rust and `null` in JSON.
 
 Use `with_result_sender(tx)` on the builder to receive the same results live.
 The channel works with or without a run directory. To save results silently,
@@ -301,8 +305,9 @@ builder.with_training_artifacts(TrainingArtifactsConfig::new(run.path()).with_ch
 
 Each checkpoint stores the learner and optimizer in `model.bpk` and training progress
 and normalization statistics in `state.yaml`. A resumed run retains its original
-training limit. To start with fresh parameters and progress, call `build()` on
-the builder constructed from the saved spec.
+training limit. To initialize a fresh Burn PPO run with the saved policy and
+value weights, use `builder.with_initial_weights(run.checkpoint_weights(100)?).build()?`.
+The new run starts with fresh optimizer state, normalizers, and progress.
 
 Environments restart, and random-number generator positions and unfinished episode
 rewards are not saved. Resuming preserves learned state, but does not reproduce the

@@ -23,7 +23,7 @@ use crate::{
     training::spec::{AlgorithmSpec, BackendConfig, NormalizerConfig},
 };
 use crate::{
-    TrainingResult,
+    RolloutReport,
     normalizer::{NormalizerSnapshot, ObsNormalizer},
 };
 
@@ -273,6 +273,20 @@ impl TrainingArtifacts {
         self.checkpoints.keys().copied()
     }
 
+    /// Returns the path to the Burn checkpoint containing the policy and value weights.
+    /// Pass it to `with_initial_weights` to initialize a fresh PPO run.
+    ///
+    /// # Arguments
+    ///
+    /// * `rollout` - Saved rollout number returned by [`Self::checkpoint_rollouts`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the rollout was absent when the run was loaded.
+    pub fn checkpoint_weights(&self, rollout: usize) -> Result<PathBuf> {
+        Ok(self.checkpoint_dir(rollout)?.join(MODEL))
+    }
+
     /// Loads the winning actor and its observation statistics for inference.
     ///
     /// # Errors
@@ -299,7 +313,7 @@ impl TrainingArtifacts {
     pub fn load_burn_learner(&self, rollout: usize) -> Result<PolicyValueLearner> {
         self.spec
             .try_burn_learner(&self.description)?
-            .load_weights(self.checkpoint_dir(rollout)?.join(MODEL))
+            .load_weights(self.checkpoint_weights(rollout)?)
     }
 
     pub(crate) fn checkpoint_state(&self, rollout: usize) -> Result<CheckpointState> {
@@ -309,7 +323,7 @@ impl TrainingArtifacts {
     fn checkpoint_dir(&self, rollout: usize) -> Result<&Path> {
         let dir = self.checkpoints.get(&rollout).ok_or_else(|| {
             Error::invalid_state(
-                "load Burn learner",
+                "locate checkpoint",
                 format!("no checkpoint for rollout {rollout}"),
             )
         })?;
@@ -450,7 +464,7 @@ impl ArtifactsWriter {
         let mut reader = BufReader::new(&file);
         let mut line = String::new();
         while reader.read_line(&mut line)? != 0 {
-            serde_json::from_str::<TrainingResult>(&line).map_err(Error::wrap)?;
+            serde_json::from_str::<RolloutReport>(&line).map_err(Error::wrap)?;
             if !line.ends_with('\n') {
                 return Err(Error::invalid_state(
                     "append training results",
@@ -470,7 +484,7 @@ impl ArtifactsWriter {
         self.results.is_some()
     }
 
-    pub(crate) fn write_result(&mut self, result: &TrainingResult) -> Result<()> {
+    pub(crate) fn write_result(&mut self, result: &RolloutReport) -> Result<()> {
         if let Some(file) = &mut self.results {
             let mut line = serde_json::to_vec(result).map_err(Error::wrap)?;
             line.push(b'\n');

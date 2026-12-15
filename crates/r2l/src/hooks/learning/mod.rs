@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::progress::SharedTrainingState;
 use super::stats::{
-    A2CMinibatchStats, A2CTrainingResult, LearningStats, PPOMinibatchStats, PPOTrainingResult,
+    A2CLearningStats, A2CMinibatchStats, LearningStats, PPOLearningStats, PPOMinibatchStats,
 };
 use crate::LearningRateSchedule;
 
@@ -199,7 +199,7 @@ impl<M: OnPolicyLearner> A2CHook<M> for LearningHook<A2CSettings> {
         _batches: &[T],
     ) -> Result<HookResult> {
         if let Some(batches) = &mut self.algorithm.minibatches {
-            self.state.borrow_mut().learning_stats = Some(LearningStats::A2C(A2CTrainingResult {
+            self.state.borrow_mut().learning_stats = Some(LearningStats::A2C(A2CLearningStats {
                 minibatch_stats: std::mem::take(batches),
                 std: module.policy().std()?,
                 learning_rate: module.policy_learning_rate(),
@@ -233,7 +233,7 @@ impl<M: OnPolicyLearner> PPOHook<M> for LearningHook<PPOSettings> {
             return Ok(HookResult::Continue);
         }
         if let Some(batches) = &mut self.algorithm.minibatches {
-            self.state.borrow_mut().learning_stats = Some(LearningStats::PPO(PPOTrainingResult {
+            self.state.borrow_mut().learning_stats = Some(LearningStats::PPO(PPOLearningStats {
                 minibatch_stats: std::mem::take(batches),
                 std: module.policy().std()?,
                 learning_rate: module.policy_learning_rate(),

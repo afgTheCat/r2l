@@ -5,13 +5,12 @@ use std::{
 };
 
 use r2l::{
-    A2CBuilder, CandleDeviceConfig, GradientClippingConfig, SamplerExecutionMode, TrainingLimit,
-    TrainingResult,
+    A2CBuilder, CandleDeviceConfig, GradientClippingConfig, RolloutReport, SamplerExecutionMode,
+    TrainingLimit,
 };
 
 fn main() -> anyhow::Result<()> {
-    let (update_tx, update_rx): (Sender<TrainingResult>, Receiver<TrainingResult>) =
-        mpsc::channel();
+    let (update_tx, update_rx): (Sender<RolloutReport>, Receiver<RolloutReport>) = mpsc::channel();
 
     let a2c_builder = A2CBuilder::gym("Pendulum-v1", 10)?
         .with_candle(CandleDeviceConfig::Cpu)
@@ -24,7 +23,9 @@ fn main() -> anyhow::Result<()> {
     let mut a2c = a2c_builder.with_result_sender(update_tx).build()?;
     let t = thread::spawn(move || {
         while let Ok(stats) = update_rx.recv() {
-            println!("avg reward: {}", stats.rollout.average_reward);
+            if let Some(reward) = stats.rollout.average_reward {
+                println!("avg reward: {reward}");
+            }
         }
     });
     a2c.train()?;

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 /// Phase durations in milliseconds for one training iteration.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct TimingRecord {
+pub struct TimingStats {
     /// Time spent collecting the rollout.
     pub collect_ms: f64,
     /// Time spent learning from the rollout.
@@ -52,8 +52,8 @@ impl TimingRecorder {
         self.evaluate_ms = self.phase_started.elapsed().as_secs_f64() * 1000.;
     }
 
-    pub(super) fn record(&self) -> TimingRecord {
-        TimingRecord {
+    pub(super) fn record(&self) -> TimingStats {
+        TimingStats {
             collect_ms: self.collect_ms,
             learn_ms: self.learn_ms,
             evaluate_ms: self.evaluate_ms,

@@ -55,7 +55,7 @@ pub struct A2CMinibatchStats {
 
 /// Learning statistics for one A2C update.
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct A2CTrainingResult {
+pub struct A2CLearningStats {
     /// Minibatch statistics collected during the most recent learning pass.
     pub minibatch_stats: Vec<A2CMinibatchStats>,
     /// Current action-distribution standard deviation when available.
@@ -64,7 +64,7 @@ pub struct A2CTrainingResult {
     pub learning_rate: f64,
 }
 
-impl A2CTrainingResult {
+impl A2CLearningStats {
     /// Returns the mean entropy loss across collected minibatches.
     #[must_use]
     pub fn entropy_loss(&self) -> f32 {
@@ -101,7 +101,7 @@ pub struct PPOMinibatchStats {
 
 /// Learning statistics for one PPO update.
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PPOTrainingResult {
+pub struct PPOLearningStats {
     /// Minibatch statistics collected across PPO epochs for the rollout.
     pub minibatch_stats: Vec<PPOMinibatchStats>,
     /// Current action-distribution standard deviation when available.
@@ -112,7 +112,7 @@ pub struct PPOTrainingResult {
     pub clip_range: f32,
 }
 
-impl PPOTrainingResult {
+impl PPOLearningStats {
     /// Returns the mean entropy loss across all collected batch stats.
     #[must_use]
     pub fn entropy_loss(&self) -> f32 {
@@ -145,22 +145,24 @@ pub struct RolloutStats {
     pub rollout_idx: usize,
     /// Planned number of collections, when known.
     pub total_rollouts: Option<usize>,
-    /// Latest mean completed-episode reward, initially zero.
-    pub average_reward: f32,
+    /// Number of training episodes that ended during this rollout.
+    pub completed_episodes: usize,
+    /// Mean full reward of those episodes, or `None` if no episode ended.
+    pub average_reward: Option<f32>,
 }
 
 /// Statistics from the algorithm that learned from this rollout.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum LearningStats {
     /// All PPO epochs completed for this rollout.
-    PPO(PPOTrainingResult),
+    PPO(PPOLearningStats),
     /// The A2C update for this rollout.
-    A2C(A2CTrainingResult),
+    A2C(A2CLearningStats),
 }
 
-/// One completed training iteration, shared by live and persisted reporting.
+/// One rollout and its learning update, shared by live and persisted reporting.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TrainingResult {
+pub struct RolloutReport {
     /// Statistics from the training environments.
     pub rollout: RolloutStats,
     /// Statistics from learning on the collected samples.
@@ -168,12 +170,23 @@ pub struct TrainingResult {
     /// Evaluation of the updated policy, when performed.
     pub evaluation: Option<crate::EvaluationResult>,
     /// Phase durations and elapsed time, when enabled.
-    pub timing: Option<crate::TimingRecord>,
+    pub timing: Option<crate::TimingStats>,
 }
 
-impl std::fmt::Display for TrainingResult {
+impl std::fmt::Display for RolloutReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut rows = vec![("Average reward", fmt_stat(self.rollout.average_reward))];
+        let mut rows = vec![
+            (
+                "Completed episodes",
+                self.rollout.completed_episodes.to_string(),
+            ),
+            (
+                "Average reward",
+                self.rollout
+                    .average_reward
+                    .map_or_else(|| "n/a".into(), fmt_stat),
+            ),
+        ];
         let (algorithm, policy, entropy, value, rate, std) = match &self.learning {
             LearningStats::A2C(s) => (
                 "A2C",

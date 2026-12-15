@@ -12,7 +12,7 @@ use r2l_core::{HookResult, env::Env, error::Error, models::ToSafetensors};
 use self::{
     commands::{OnPolicyCommandHandler, OnPolicyControlEndpoint},
     evaluation::ScheduledEvaluator,
-    reporter::TrainingReporter,
+    reporter::RolloutReporter,
     timing::TimingRecorder,
 };
 use super::progress::SharedTrainingState;
@@ -31,7 +31,7 @@ macro_rules! try_or_break {
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<E: Env + 'static> {
     pub(crate) artifacts: ArtifactsWriter,
-    pub(crate) reporter: Option<TrainingReporter>,
+    pub(crate) reporter: Option<RolloutReporter>,
     timer: Option<TimingRecorder>,
     pub(crate) state: SharedTrainingState,
     pub(crate) evaluator: ScheduledEvaluator<E>,
@@ -45,7 +45,7 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         state: SharedTrainingState,
         evaluator: ScheduledEvaluator<E>,
         command_handler: OnPolicyCommandHandler,
-        reporter: Option<TrainingReporter>,
+        reporter: Option<RolloutReporter>,
         collect_timings: bool,
         artifacts: ArtifactsWriter,
         reward_threshold: Option<f32>,

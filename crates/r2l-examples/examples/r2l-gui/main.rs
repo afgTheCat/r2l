@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{Pos2, Rect, UiBuilder};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
 use r2l::SamplerExecutionMode;
-use r2l::{GradientClippingConfig, PPOBuilder, TrainingLimit, TrainingResult};
+use r2l::{GradientClippingConfig, PPOBuilder, RolloutReport, TrainingLimit};
 use r2l_examples::EventBox;
 
 use crate::table::UpdateTable;
@@ -16,7 +16,7 @@ struct App {
     recent_table: UpdateTable,
     best_table: UpdateTable,
     rx: Receiver<EventBox>,
-    average_rollout_rewards: Vec<f32>,
+    average_rollout_rewards: Vec<PlotPoint>,
 }
 
 impl App {
@@ -50,19 +50,21 @@ impl eframe::App for App {
             let Ok(event) = event else {
                 break;
             };
-            let Ok(progress) = event.downcast::<TrainingResult>() else {
+            let Ok(progress) = event.downcast::<RolloutReport>() else {
                 break;
             };
-            let average_reward = progress.rollout.average_reward;
-            self.average_rollout_rewards.push(average_reward);
-            self.recent_table.set_progress(*progress.clone());
-            if self
-                .average_rollout_rewards
-                .iter()
-                .all(|reward| *reward <= average_reward)
-            {
-                self.best_table.set_progress(*progress);
+            if let Some(reward) = progress.rollout.average_reward {
+                self.average_rollout_rewards
+                    .push(PlotPoint::new(progress.rollout.rollout_idx as f64, reward));
+                if self
+                    .best_table
+                    .average_reward
+                    .is_none_or(|best| reward >= best)
+                {
+                    self.best_table.set_progress(*progress.clone());
+                }
             }
+            self.recent_table.set_progress(*progress);
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -90,12 +92,7 @@ impl eframe::App for App {
                 Plot::new("Plot")
                     .legend(Legend::default())
                     .show(ui, |plot_ui| {
-                        let plot_points = self
-                            .average_rollout_rewards
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, reward)| PlotPoint::from([idx as f64, *reward as f64]))
-                            .collect();
+                        let plot_points = self.average_rollout_rewards.clone();
                         plot_ui
                             .line(Line::new("curve", PlotPoints::Owned(plot_points)).name("curve"));
                     })
@@ -110,7 +107,7 @@ const TARGET_KL: f32 = 0.01;
 const ENV_NAME: &str = "Pendulum-v1";
 
 fn train_ppo(
-    tx: Sender<TrainingResult>,
+    tx: Sender<RolloutReport>,
     total_rollouts: usize,
     clip_range: f32,
 ) -> anyhow::Result<()> {
@@ -137,8 +134,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let (event_tx, event_rx): (Sender<EventBox>, Receiver<EventBox>) = mpsc::channel();
-    let (update_tx, update_rx): (Sender<TrainingResult>, Receiver<TrainingResult>) =
-        mpsc::channel();
+    let (update_tx, update_rx): (Sender<RolloutReport>, Receiver<RolloutReport>) = mpsc::channel();
     let tx_to_events = event_tx.clone();
     std::thread::spawn(move || {
         while let Ok(update) = update_rx.recv() {

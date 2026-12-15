@@ -4,11 +4,11 @@ mod support;
 use std::{fs, path::Path, sync::mpsc};
 
 use r2l::{
-    A2CBuilder, EvaluationSettings, LearningStats, PPOBuilder, SamplerExecutionMode,
-    TrainingArtifactsConfig, TrainingLimit, TrainingResult,
+    A2CBuilder, EvaluationSettings, LearningStats, PPOBuilder, RolloutReport, SamplerExecutionMode,
+    TrainingArtifactsConfig, TrainingLimit,
 };
 
-fn results(path: &Path) -> Vec<TrainingResult> {
+fn results(path: &Path) -> Vec<RolloutReport> {
     fs::read_to_string(path.join("results.jsonl"))
         .unwrap()
         .lines()
@@ -36,8 +36,8 @@ fn ppo_file_matches_live_results_across_epochs_and_episodes() -> r2l::error::Res
         .with_sample_size(2)
         .with_rollout_steps(2)
         .with_total_epochs(2)
-        .with_training_limit(TrainingLimit::rollouts(3))
-        .with_evaluation_settings(evaluation(2))
+        .with_training_limit(TrainingLimit::rollouts(4))
+        .with_evaluation_settings(evaluation(3))
         .with_training_artifacts(TrainingArtifactsConfig::new(&path))
         .with_log_progress(false)
         .with_result_sender(tx)
@@ -45,25 +45,25 @@ fn ppo_file_matches_live_results_across_epochs_and_episodes() -> r2l::error::Res
         .train()?;
 
     let live: Vec<_> = rx.try_iter().collect();
-    assert_eq!(live.len(), 3);
+    assert_eq!(live.len(), 4);
     assert_eq!(results(&path), live);
     for (index, result) in live.iter().enumerate() {
         assert_eq!(result.rollout.rollout_idx, index + 1);
-        assert_eq!(result.rollout.total_rollouts, Some(3));
-        assert_eq!(
-            result.rollout.average_reward,
-            if index == 0 { 0. } else { 3. }
-        );
+        assert_eq!(result.rollout.total_rollouts, Some(4));
+        // Three-step episodes finish in rollouts two and three only.
+        let finished = matches!(index, 1 | 2);
+        assert_eq!(result.rollout.completed_episodes, usize::from(finished));
+        assert_eq!(result.rollout.average_reward, finished.then_some(3.));
         let LearningStats::PPO(stats) = &result.learning else {
             panic!("expected PPO")
         };
         assert_eq!(stats.minibatch_stats.len(), 2);
         let timing = result.timing.unwrap();
         assert!(timing.collect_ms > 0. && timing.learn_ms > 0.);
-        assert_eq!(timing.evaluate_ms > 0., index == 1);
+        assert_eq!(timing.evaluate_ms > 0., index == 2);
         assert_eq!(
             result.evaluation.map(|e| e.average_reward),
-            (index == 1).then_some(3.)
+            (index == 2).then_some(3.)
         );
     }
     assert!(path.join("best_policy/actor.safetensors").exists());
@@ -74,7 +74,7 @@ fn ppo_file_matches_live_results_across_epochs_and_episodes() -> r2l::error::Res
 fn a2c_file_only_without_evaluation_or_timing() -> r2l::error::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("run");
-    A2CBuilder::new(support::environment, 1)?
+    A2CBuilder::new(support::environment, 2)?
         .with_execution_mode(SamplerExecutionMode::SingleThreaded)
         .with_policy_hidden_layers(vec![4])
         .with_value_hidden_layers(vec![4])
@@ -93,7 +93,9 @@ fn a2c_file_only_without_evaluation_or_timing() -> r2l::error::Result<()> {
     let LearningStats::A2C(stats) = &rows[0].learning else {
         panic!("expected A2C")
     };
-    assert_eq!(stats.minibatch_stats.len(), 2);
+    assert_eq!(stats.minibatch_stats.len(), 4);
+    assert_eq!(rows[0].rollout.completed_episodes, 2);
+    assert_eq!(rows[0].rollout.average_reward, Some(3.));
     assert!(rows[0].timing.is_none());
     assert!(rows[0].evaluation.is_none());
     Ok(())
@@ -145,6 +147,12 @@ fn resume_appends_results_without_replaying_the_checkpoint() -> r2l::error::Resu
     let first = results(&path);
     assert_eq!(first.len(), 1);
     let run = r2l::TrainingArtifacts::load(&path)?;
+    assert!(run.checkpoint_weights(2).is_err());
+    let fresh = builder()?
+        .with_training_artifacts(None)
+        .with_initial_weights(run.checkpoint_weights(1)?)
+        .build()?;
+    assert_eq!(fresh.progress().completed_rollouts(), 0);
     builder()?.resume(&run, 1)?.train()?;
     let rows = results(&path);
     assert_eq!(rows.len(), 2);
