@@ -8,7 +8,6 @@ pub use r2l_core::on_policy::algorithm::{
 };
 pub mod artifacts;
 pub mod backend;
-mod csv_artifact;
 mod hooks;
 pub mod inference;
 pub mod networks;
@@ -19,16 +18,20 @@ pub mod training;
 
 pub use artifacts::{TrainingArtifacts, TrainingArtifactsConfig};
 pub use backend::{BackendConfig, BurnBackend, BurnBackendConfig, CandleDeviceConfig};
-pub use hooks::learning::stats::{A2CMinibatchStats, A2CRolloutStats};
-pub use hooks::learning::stats::{PPOMinibatchStats, PPORolloutStats};
 pub use hooks::learning::{
     A2CLearningHook, A2CSettings, ClipRangeSchedule, LearningHook, PPOLearningHook, PPOSettings,
 };
 pub use hooks::on_policy::{
     OnPolicyHooks, OnPolicyTrainingHooks,
     commands::{OnPolicyControlEndpoint, OnPolicyControlHandle},
+    evaluation::EvaluationResult,
+    timing::TimingRecord,
 };
-pub use hooks::progress::{SharedTrainingProgress, TrainingLimit, TrainingProgress};
+pub use hooks::progress::{TrainingLimit, TrainingProgress};
+pub use hooks::stats::{
+    A2CMinibatchStats, A2CTrainingResult, LearningStats, PPOMinibatchStats, PPOTrainingResult,
+    RolloutStats, TrainingResult,
+};
 pub use optimizer::{AdamWConfig, GradientClippingConfig, LearningRateSchedule};
 pub use training::{
     A2CBurn, A2CCandle, PPOBurn, PPOCandle, Training,

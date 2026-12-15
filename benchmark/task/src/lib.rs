@@ -33,12 +33,12 @@ impl R2lTask {
         let outputs = TrainingArtifactsConfig::new(self.output_dir);
         match self.spec.backend {
             BackendConfig::Burn(_) => OnPolicyBuilder::<_, BurnPPO>::from_spec(self.spec, envs)?
-                .with_artifact_settings(outputs)
+                .with_training_artifacts(outputs)
                 .build()?
                 .train(),
             BackendConfig::Candle(_) => {
                 OnPolicyBuilder::<_, CandlePPO>::from_spec(self.spec, envs)?
-                    .with_artifact_settings(outputs)
+                    .with_training_artifacts(outputs)
                     .build()?
                     .train()
             }

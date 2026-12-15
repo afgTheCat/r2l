@@ -78,8 +78,12 @@ pub struct TrainingProgress {
     n_envs: NonZeroUsize,
 }
 
-/// Shared, single-threaded access to training progress.
-pub type SharedTrainingProgress = Rc<RefCell<TrainingProgress>>;
+pub(crate) struct TrainingState {
+    pub progress: TrainingProgress,
+    pub learning_stats: Option<crate::LearningStats>,
+}
+
+pub(crate) type SharedTrainingState = Rc<RefCell<TrainingState>>;
 
 impl TrainingProgress {
     /// Returns the number of training environments.
@@ -96,11 +100,11 @@ impl TrainingProgress {
     /// * `rollout_mode` - Collection bound used to calculate the total rollout count once.
     /// * `n_envs` - Number of training environments, also used to size rollout reward tracking.
     #[must_use]
-    pub fn shared(
+    pub(crate) fn shared(
         training_limit: TrainingLimit,
         rollout_mode: RolloutMode,
         n_envs: NonZeroUsize,
-    ) -> SharedTrainingProgress {
+    ) -> SharedTrainingState {
         let total_rollouts = match training_limit {
             TrainingLimit::RolloutBound { total_rollouts } => Some(total_rollouts.get()),
             TrainingLimit::TotalStepBound { total_steps } => match rollout_mode {
@@ -117,7 +121,10 @@ impl TrainingProgress {
             n_envs,
         };
 
-        Rc::new(RefCell::new(progress))
+        Rc::new(RefCell::new(TrainingState {
+            progress,
+            learning_stats: None,
+        }))
     }
 
     pub(crate) fn restore(&mut self, saved: Self, rollout: usize) -> r2l_core::error::Result<()> {

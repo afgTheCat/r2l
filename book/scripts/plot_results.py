@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -54,10 +55,28 @@ ENVIRONMENTS = (
 )
 
 
-def load_rewards(path: Path) -> np.ndarray:
-    with path.open(newline="") as file:
-        rows = csv.DictReader(file)
-        return np.asarray([float(row["average_reward"]) for row in rows])
+def load_curve(
+    framework: str, environment: str, config: dict[str, dict]
+) -> tuple[np.ndarray, np.ndarray]:
+    run = RUNS / framework / environment
+    if framework == "sb3":
+        with (run / "evaluations.csv").open(newline="") as file:
+            rewards = np.asarray([float(row["average_reward"]) for row in csv.DictReader(file)])
+        with np.load(run / "evaluations.npz") as data:
+            return np.asarray(data["timesteps"][:len(rewards)]), rewards
+
+    settings = config[environment]
+    steps_per_rollout = int(settings["n_envs"]) * int(
+        settings["spec"]["sampler_rollout_mode"]["n_steps"]
+    )
+    steps, rewards = [], []
+    with (run / "results.jsonl").open() as file:
+        for line in file:
+            result = json.loads(line)
+            if result["evaluation"] is not None:
+                steps.append(result["rollout"]["rollout_idx"] * steps_per_rollout)
+                rewards.append(result["evaluation"]["average_reward"])
+    return np.asarray(steps), np.asarray(rewards)
 
 
 def moving_average(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -70,25 +89,10 @@ def moving_average(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
-def sampled_steps(
-    framework: str, environment: str, count: int, config: dict[str, dict]
-) -> np.ndarray:
-    if framework == "sb3":
-        with np.load(RUNS / framework / environment / "evaluations.npz") as data:
-            return np.asarray(data["timesteps"][:count])
-
-    environment_config = config[environment]
-    spec = environment_config["spec"]
-    steps_per_rollout = (int(environment_config["n_envs"]) * int(spec["sampler_rollout_mode"]["n_steps"])
-                         * int(spec["evaluation_settings"]["rollouts_per_evaluation"]))
-    return np.arange(1, count + 1) * steps_per_rollout
-
-
 def plot_environment(axis, environment: str, config: dict[str, dict]):
     handles = {}
     for framework, (label, color) in FRAMEWORKS.items():
-        rewards = load_rewards(RUNS / framework / environment / "evaluations.csv")
-        steps = sampled_steps(framework, environment, len(rewards), config)
+        steps, rewards = load_curve(framework, environment, config)
         smooth_indices, smoothed_rewards = moving_average(rewards)
 
         axis.plot(steps, rewards, color=color, alpha=0.13, linewidth=0.8)

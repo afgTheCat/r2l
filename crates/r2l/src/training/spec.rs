@@ -1,6 +1,6 @@
 //! Serializable settings and model construction for on-policy training.
 
-use std::{num::NonZeroUsize, sync::mpsc::Sender};
+use std::num::NonZeroUsize;
 
 use burn::tensor::Device as BurnDevice;
 use candle_core::{DType, Device as CandleDevice};
@@ -33,12 +33,13 @@ use r2l_distributions::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{A2CRolloutStats, A2CSettings, PPORolloutStats};
+use crate::A2CSettings;
 use crate::{
     AdamWConfig, ClipRangeSchedule, LearningHook, LearningRateSchedule, PPOSettings, RolloutMode,
-    SamplerExecutionMode, SharedTrainingProgress,
+    SamplerExecutionMode,
     backend::{BurnBackendConfig, CandleDeviceConfig},
-    hooks::learning::{TargetKl, reporter::RolloutReporter},
+    hooks::learning::TargetKl,
+    hooks::progress::SharedTrainingState,
     networks::NetworkBuilder,
     normalizer::{NormalizerMode, ObsNormalizer, RewardNormalizer},
 };
@@ -298,12 +299,12 @@ impl LearningHookConfig {
     ///
     /// * `algorithm` - Algorithm-specific hook settings, including rollout reporting.
     /// * `optimizer` - Supplies the learning-rate schedules for the actor and critic.
-    /// * `progress` - Shared training counters used to evaluate the schedules.
-    pub fn build<A>(
+    /// * `state` - Shared training counters used to evaluate the schedules.
+    pub(crate) fn build<A>(
         &self,
         algorithm: A,
         optimizer: &OptimizerConfig,
-        progress: SharedTrainingProgress,
+        state: SharedTrainingState,
     ) -> LearningHook<A> {
         let (policy_learning_rate_schedule, value_learning_rate_schedule) =
             optimizer.learning_rate_schedules();
@@ -313,7 +314,7 @@ impl LearningHookConfig {
             vf_coeff: self.vf_coeff,
             policy_learning_rate_schedule,
             value_learning_rate_schedule,
-            progress,
+            state,
             algorithm,
         }
     }
@@ -650,19 +651,17 @@ impl AlgorithmSpec {
     /// # Arguments
     ///
     /// * `lm` - Learner containing the policy, value network, and optimizer.
-    /// * `progress` - Shared counters used for learning schedules and rollout reporting.
-    /// * `log_progress` - Whether to print rollout statistics.
-    /// * `reporter` - Optional channel that receives PPO rollout statistics.
+    /// * `state` - Shared counters used for learning schedules and rollout reporting.
+    /// * `collect_stats` - Collect minibatch statistics for reporting.
     ///
     /// # Errors
     ///
     /// Returns an error if the specification selects A2C.
-    pub fn ppo_algorithm<LM: OnPolicyLearner>(
+    pub(crate) fn ppo_algorithm<LM: OnPolicyLearner>(
         &mut self,
         lm: LM,
-        progress: SharedTrainingProgress,
-        log_progress: bool,
-        reporter: Option<Sender<PPORolloutStats>>,
+        state: SharedTrainingState,
+        collect_stats: bool,
     ) -> Result<PPO<LM, LearningHook<PPOSettings>>, Error> {
         let AgentConfig::PPO(ppo_config) = &self.agent_config else {
             return Err(Error::invalid_parameter("agent", "PPO", "A2C"));
@@ -681,11 +680,11 @@ impl AlgorithmSpec {
                 target,
                 target_exceeded: false,
             }),
-            reporter: RolloutReporter::new(reporter, log_progress, progress.borrow().n_envs()),
+            minibatches: collect_stats.then(Vec::new),
         };
         let hooks =
             self.learning_hook_config
-                .build(settings, &self.learner_config.optimizer, progress);
+                .build(settings, &self.learner_config.optimizer, state);
         let ppo = PPO { lm, hooks, params };
         Ok(ppo)
     }
@@ -693,9 +692,8 @@ impl AlgorithmSpec {
     pub(crate) fn a2c_algorithm<LM: OnPolicyLearner>(
         &mut self,
         lm: LM,
-        progress: SharedTrainingProgress,
-        log_progress: bool,
-        reporter: Option<Sender<A2CRolloutStats>>,
+        state: SharedTrainingState,
+        collect_stats: bool,
     ) -> A2C<LM, LearningHook<A2CSettings>> {
         let params = A2CParams {
             gamma: self.on_policy_params.gamma,
@@ -703,11 +701,11 @@ impl AlgorithmSpec {
             sample_size: self.on_policy_params.sample_size.get(),
         };
         let settings = A2CSettings {
-            reporter: RolloutReporter::new(reporter, log_progress, progress.borrow().n_envs()),
+            minibatches: collect_stats.then(Vec::new),
         };
         let hooks =
             self.learning_hook_config
-                .build(settings, &self.learner_config.optimizer, progress);
+                .build(settings, &self.learner_config.optimizer, state);
         A2C { lm, hooks, params }
     }
 }

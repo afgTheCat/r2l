@@ -11,13 +11,15 @@ use r2l_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{OnPolicySampler, hooks::progress::SharedTrainingProgress};
+use crate::{OnPolicySampler, TrainingProgress};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct EvaluationResult {
-    average_reward: f32,
-    #[serde(rename = "total_episodes")]
-    num_episodes: NonZeroUsize,
+/// Episode statistics from evaluating the updated policy.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct EvaluationResult {
+    /// Mean episode reward across evaluation environments.
+    pub average_reward: f32,
+    /// Number of completed evaluation episodes.
+    pub num_episodes: NonZeroUsize,
 }
 
 impl EvaluationResult {
@@ -44,20 +46,15 @@ impl EvaluationResult {
             num_episodes,
         }
     }
-
-    pub(crate) fn avg_reward(&self) -> f32 {
-        self.average_reward
-    }
 }
 
-// TODO: we can probably remove this
 pub(crate) struct BestPolicyEvaluator<E: Env + 'static> {
     sampler: OnPolicySampler<E>,
 }
 
 impl<E: Env> BestPolicyEvaluator<E> {
-    pub(crate) fn new(sampler: OnPolicySampler<E>) -> Result<Self> {
-        Ok(Self { sampler })
+    pub(crate) fn new(sampler: OnPolicySampler<E>) -> Self {
+        Self { sampler }
     }
 
     fn collect_rollouts<A: Actor<Tensor = E::Tensor> + Clone>(
@@ -81,7 +78,6 @@ pub(crate) enum ScheduledEvaluator<E: Env + 'static> {
     Enabled {
         evaluator: Box<BestPolicyEvaluator<E>>,
         rollouts_per_evaluation: NonZeroUsize,
-        progress: SharedTrainingProgress,
     },
 }
 
@@ -94,48 +90,34 @@ impl<E: Env> ScheduledEvaluator<E> {
     ///
     /// # Arguments
     ///
-    /// * `evaluator` - Evaluates and tracks the best policy.
+    /// * `evaluator` - Evaluates the updated policy.
     /// * `rollouts_per_evaluation` - Number of training rollouts between evaluations.
-    /// * `progress` - Training progress used to determine when evaluation is due.
     pub(crate) fn new(
         evaluator: BestPolicyEvaluator<E>,
         rollouts_per_evaluation: NonZeroUsize,
-        progress: SharedTrainingProgress,
     ) -> Self {
         Self::Enabled {
             evaluator: Box::new(evaluator),
             rollouts_per_evaluation,
-            progress,
         }
     }
 
-    pub(super) fn due(&mut self) -> Option<&mut BestPolicyEvaluator<E>> {
+    pub(super) fn due(
+        &mut self,
+        progress: &TrainingProgress,
+        stopping: bool,
+    ) -> Option<&mut BestPolicyEvaluator<E>> {
         let Self::Enabled {
             evaluator,
             rollouts_per_evaluation,
-            progress,
-            ..
         } = self
         else {
             return None;
         };
-        progress
-            .borrow()
+        // Include the fallback evaluation in the last completed update for short runs.
+        let scheduled = progress
             .completed_rollouts()
-            .is_multiple_of(rollouts_per_evaluation.get())
-            .then_some(evaluator)
-    }
-
-    // TODO: this does not serve the original pourposes anymore.
-    pub(super) fn final_evaluation(&mut self) -> Option<&mut BestPolicyEvaluator<E>> {
-        let Self::Enabled {
-            evaluator,
-            progress,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        (progress.borrow().n_evaluations() == 0).then_some(evaluator)
+            .is_multiple_of(rollouts_per_evaluation.get());
+        (scheduled || (stopping && progress.n_evaluations() == 0)).then_some(evaluator)
     }
 }

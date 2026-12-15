@@ -1,9 +1,6 @@
 //! Shared PPO and A2C learning behavior for Candle and Burn.
 
-pub(crate) mod reporter;
-pub(crate) mod stats;
-
-use std::{num::NonZeroUsize, sync::mpsc::Sender};
+use std::num::NonZeroUsize;
 
 use r2l_agents::on_policy_algorithms::{
     Advantages, Returns,
@@ -21,11 +18,10 @@ use r2l_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use self::{
-    reporter::RolloutReporter,
-    stats::{A2CMinibatchStats, A2CRolloutStats, PPORolloutStats},
+use super::progress::SharedTrainingState;
+use super::stats::{
+    A2CMinibatchStats, A2CTrainingResult, LearningStats, PPOMinibatchStats, PPOTrainingResult,
 };
-use super::progress::SharedTrainingProgress;
 use crate::LearningRateSchedule;
 
 /// Policy-ratio clipping range applied over the progress of PPO training.
@@ -58,7 +54,7 @@ impl TargetKl {
 
 /// Reporting state specific to A2C learning.
 pub struct A2CSettings {
-    pub(crate) reporter: RolloutReporter<A2CRolloutStats>,
+    pub(crate) minibatches: Option<Vec<A2CMinibatchStats>>,
 }
 
 /// Epoch, clipping, KL, and reporting state specific to PPO learning.
@@ -67,7 +63,7 @@ pub struct PPOSettings {
     pub(crate) current_epoch: usize,
     pub(crate) clip_range_schedule: ClipRangeSchedule,
     pub(crate) target_kl: Option<TargetKl>,
-    pub(crate) reporter: RolloutReporter<PPORolloutStats>,
+    pub(crate) minibatches: Option<Vec<PPOMinibatchStats>>,
 }
 
 impl PPOSettings {
@@ -105,7 +101,7 @@ pub struct LearningHook<A> {
     pub(crate) normalize_advantage: bool,
     pub(crate) entropy_coeff: f32,
     pub(crate) vf_coeff: f32,
-    pub(crate) progress: SharedTrainingProgress,
+    pub(crate) state: SharedTrainingState,
     pub(crate) policy_learning_rate_schedule: LearningRateSchedule,
     pub(crate) value_learning_rate_schedule: LearningRateSchedule,
     pub(crate) algorithm: A,
@@ -122,7 +118,7 @@ impl<A> LearningHook<A> {
         module: &mut M,
         advantages: &mut Advantages,
     ) -> f64 {
-        let progress = self.progress.borrow().progress_remaining();
+        let progress = self.state.borrow().progress.progress_remaining();
         module.set_learning_rates(
             self.policy_learning_rate_schedule.value(progress),
             self.value_learning_rate_schedule.value(progress),
@@ -188,9 +184,11 @@ impl<M: OnPolicyLearner> A2CHook<M> for LearningHook<A2CSettings> {
             module,
             losses,
             &data.observations,
-            self.algorithm.reporter.is_enabled(),
+            self.algorithm.minibatches.is_some(),
         )?;
-        self.algorithm.reporter.record_batch(stats);
+        if let (Some(batches), Some(stats)) = (&mut self.algorithm.minibatches, stats) {
+            batches.push(stats);
+        }
         Ok(HookResult::Continue)
     }
 
@@ -198,20 +196,14 @@ impl<M: OnPolicyLearner> A2CHook<M> for LearningHook<A2CSettings> {
         &mut self,
         _params: &mut A2CParams,
         module: &mut M,
-        batches: &[T],
+        _batches: &[T],
     ) -> Result<HookResult> {
-        if self.algorithm.reporter.is_enabled() {
-            let (completed_rollouts, total_rollouts) = {
-                let progress = self.progress.borrow();
-                (progress.completed_rollouts(), progress.total_rollouts())
-            };
-            self.algorithm.reporter.report(
-                batches,
-                completed_rollouts,
-                total_rollouts,
-                module.policy().std()?,
-                module.policy_learning_rate(),
-            )?;
+        if let Some(batches) = &mut self.algorithm.minibatches {
+            self.state.borrow_mut().learning_stats = Some(LearningStats::A2C(A2CTrainingResult {
+                minibatch_stats: std::mem::take(batches),
+                std: module.policy().std()?,
+                learning_rate: module.policy_learning_rate(),
+            }));
         }
         Ok(HookResult::Continue)
     }
@@ -235,24 +227,18 @@ impl<M: OnPolicyLearner> PPOHook<M> for LearningHook<PPOSettings> {
         &mut self,
         params: &mut PPOParams,
         module: &mut M,
-        batches: &[T],
+        _batches: &[T],
     ) -> Result<HookResult> {
         if !self.algorithm.finish_epoch() {
             return Ok(HookResult::Continue);
         }
-        if self.algorithm.reporter.is_enabled() {
-            let (completed_rollouts, total_rollouts) = {
-                let progress = self.progress.borrow();
-                (progress.completed_rollouts(), progress.total_rollouts())
-            };
-            self.algorithm.reporter.report(
-                batches,
-                completed_rollouts,
-                total_rollouts,
-                module.policy().std()?,
-                module.policy_learning_rate(),
-                params.clip_range,
-            )?;
+        if let Some(batches) = &mut self.algorithm.minibatches {
+            self.state.borrow_mut().learning_stats = Some(LearningStats::PPO(PPOTrainingResult {
+                minibatch_stats: std::mem::take(batches),
+                std: module.policy().std()?,
+                learning_rate: module.policy_learning_rate(),
+                clip_range: params.clip_range,
+            }));
         }
         Ok(HookResult::Break)
     }
@@ -268,7 +254,7 @@ impl<M: OnPolicyLearner> PPOHook<M> for LearningHook<PPOSettings> {
             module,
             losses,
             &data.observations,
-            self.algorithm.reporter.is_enabled(),
+            self.algorithm.minibatches.is_some(),
         )?;
         if stats.is_none() && self.algorithm.target_kl.is_none() {
             return Ok(HookResult::Continue);
@@ -280,45 +266,21 @@ impl<M: OnPolicyLearner> PPOHook<M> for LearningHook<PPOSettings> {
             .sub(&data.logp_diff.detach())?
             .mean()?
             .to_vec()?[0];
-        let clip_fraction = if stats.is_some() {
+        if let (Some(batches), Some(stats)) = (&mut self.algorithm.minibatches, stats) {
             let ratio = data.ratio.to_vec()?;
-            ratio
+            let clip_fraction = ratio
                 .iter()
                 .filter(|value| (**value - 1.).abs() > params.clip_range)
                 .count() as f32
-                / ratio.len() as f32
-        } else {
-            0.
-        };
-        self.algorithm
-            .reporter
-            .record_batch(stats, clip_fraction, approx_kl);
+                / ratio.len() as f32;
+            batches.push(PPOMinibatchStats {
+                policy_loss: stats.policy_loss,
+                entropy_loss: stats.entropy_loss,
+                value_loss: stats.value_loss,
+                clip_fraction,
+                approx_kl,
+            });
+        }
         Ok(self.algorithm.check_kl(approx_kl))
-    }
-}
-
-impl PPOLearningHook {
-    /// Attaches a channel for rollout statistics, preserving console logging settings.
-    ///
-    /// # Arguments
-    ///
-    /// * `tx` - Channel receiving rollout statistics, or `None` to disable channel delivery.
-    pub fn set_rollout_reporter(&mut self, tx: Option<Sender<PPORolloutStats>>) {
-        self.algorithm
-            .reporter
-            .set_sender(tx, self.progress.borrow().n_envs());
-    }
-}
-
-impl A2CLearningHook {
-    /// Attaches a channel for rollout statistics, preserving console logging settings.
-    ///
-    /// # Arguments
-    ///
-    /// * `tx` - Channel receiving rollout statistics, or `None` to disable channel delivery.
-    pub fn set_rollout_reporter(&mut self, tx: Option<Sender<A2CRolloutStats>>) {
-        self.algorithm
-            .reporter
-            .set_sender(tx, self.progress.borrow().n_envs());
     }
 }

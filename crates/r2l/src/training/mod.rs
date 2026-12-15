@@ -49,7 +49,7 @@ where
 
     /// Current progress, including counters restored from a checkpoint.
     pub fn progress(&self) -> std::cell::Ref<'_, crate::TrainingProgress> {
-        self.algorithm.hooks.progress.borrow()
+        std::cell::Ref::map(self.algorithm.hooks.state.borrow(), |state| &state.progress)
     }
 
     /// Runs the algorithm until training stops.
@@ -61,6 +61,7 @@ where
         self.algorithm.train()
     }
 
+    /// Returns the sampler used to collect training rollouts.
     pub fn sampler(&self) -> &RolloutSampler<E> {
         &self.algorithm.runtime.sampler
     }

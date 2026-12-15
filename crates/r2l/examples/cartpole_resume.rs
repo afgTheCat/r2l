@@ -32,7 +32,7 @@ fn main() -> Result<(), Error> {
         run.spec().clone(),
         EnvBuilderType::homogeneous(GymEnvBuilder::new("CartPole-v1"), 2)?,
     )?
-    .with_artifact_settings(config(continued.clone()))
+    .with_training_artifacts(config(continued.clone()))
     .resume(&run, 2)?;
     assert_eq!(resumed.progress().steps_taken(), 32);
     resumed.train()?;

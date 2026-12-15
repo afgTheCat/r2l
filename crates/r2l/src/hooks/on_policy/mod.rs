@@ -4,6 +4,7 @@ use r2l_core::on_policy::algorithm::{Agent, OnPolicyAlgorithmHooks, OnPolicyRunt
 use crate::artifacts::ArtifactsWriter;
 pub(crate) mod commands;
 pub(crate) mod evaluation;
+pub(crate) mod reporter;
 pub(crate) mod timing;
 
 use r2l_core::{HookResult, env::Env, error::Error, models::ToSafetensors};
@@ -11,9 +12,10 @@ use r2l_core::{HookResult, env::Env, error::Error, models::ToSafetensors};
 use self::{
     commands::{OnPolicyCommandHandler, OnPolicyControlEndpoint},
     evaluation::ScheduledEvaluator,
-    timing::{Phase, TimingRecorder},
+    reporter::TrainingReporter,
+    timing::TimingRecorder,
 };
-use super::progress::SharedTrainingProgress;
+use super::progress::SharedTrainingState;
 use crate::sampler::RolloutSampler;
 use crate::training::checkpoint::CheckpointAgent;
 
@@ -29,8 +31,9 @@ macro_rules! try_or_break {
 /// Lifecycle hooks sharing progress with the learning hooks.
 pub struct OnPolicyTrainingHooks<E: Env + 'static> {
     pub(crate) artifacts: ArtifactsWriter,
-    pub(crate) timing_recorder: TimingRecorder,
-    pub(crate) progress: SharedTrainingProgress,
+    pub(crate) reporter: Option<TrainingReporter>,
+    timer: Option<TimingRecorder>,
+    pub(crate) state: SharedTrainingState,
     pub(crate) evaluator: ScheduledEvaluator<E>,
     pub(crate) command_handler: OnPolicyCommandHandler,
     pub(crate) error: Option<Error>,
@@ -38,28 +41,22 @@ pub struct OnPolicyTrainingHooks<E: Env + 'static> {
 }
 
 impl<E: Env> OnPolicyTrainingHooks<E> {
-    /// Creates lifecycle hooks around shared training progress.
-    ///
-    /// # Arguments
-    ///
-    /// * `progress` - Progress shared with the learning, evaluation, and timing hooks.
-    /// * `evaluator` - Evaluation cadence and best-policy tracking.
-    /// * `command_handler` - Handles control requests between training phases.
-    /// * `timing_recorder` - Records durations for each completed training iteration.
     pub(crate) fn new(
-        progress: SharedTrainingProgress,
+        state: SharedTrainingState,
         evaluator: ScheduledEvaluator<E>,
         command_handler: OnPolicyCommandHandler,
-        timing_recorder: TimingRecorder,
+        reporter: Option<TrainingReporter>,
+        collect_timings: bool,
         artifacts: ArtifactsWriter,
         reward_threshold: Option<f32>,
     ) -> Self {
         Self {
             artifacts,
-            progress,
+            state,
             evaluator,
             command_handler,
-            timing_recorder,
+            timer: (reporter.is_some() && collect_timings).then(TimingRecorder::new),
+            reporter,
             reward_threshold,
             error: None,
         }
@@ -83,36 +80,51 @@ impl<E: Env> OnPolicyTrainingHooks<E> {
         &mut self,
         runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> Result<HookResult, Error> {
-        self.timing_recorder.finish_current_phase_recording();
-        self.timing_recorder.record_new_phase(Phase::Evaluation);
-        let eval_res = if let Some(evaluator) = self.evaluator.due() {
+        if let Some(timer) = &mut self.timer {
+            timer.finish_learning();
+        }
+        let mut state = self.state.borrow_mut();
+        let command = self.command_handler.process_pending(runtime)?;
+        let mut outcome = state.progress.progress_result().and(command);
+        let stopping = matches!(outcome, HookResult::Break);
+        let evaluation = if let Some(evaluator) = self.evaluator.due(&state.progress, stopping) {
+            if let Some(timer) = &mut self.timer {
+                timer.start_phase();
+            }
             let actor = runtime.actor();
             let result = evaluator.evaluate(actor.clone())?;
-            self.progress.borrow_mut().increase_evaluations();
-            self.artifacts
-                .write_evaluation(result, actor, runtime.sampler.obs_normalizer())?;
+            if let Some(timer) = &mut self.timer {
+                timer.finish_evaluation();
+            }
+            state.progress.increase_evaluations();
+            self.artifacts.write_best_policy(
+                result.average_reward,
+                actor,
+                runtime.sampler.obs_normalizer(),
+            )?;
+            if self
+                .reward_threshold
+                .is_some_and(|threshold| result.average_reward >= threshold)
+            {
+                outcome = HookResult::Break;
+            }
             Some(result)
         } else {
             None
         };
-        let timing_records = self.timing_recorder.get_timing_records();
-        self.artifacts.write_timing(timing_records)?;
+        if let Some(reporter) = &self.reporter {
+            let timing = self.timer.as_ref().map(TimingRecorder::record);
+            reporter.report(&mut state, evaluation, timing, &mut self.artifacts)?;
+        }
         self.artifacts.write_checkpoint(
             runtime.agent.learner(),
-            &self.progress.borrow(),
+            &state.progress,
             &runtime.sampler,
         )?;
-        let progress_result = self.progress.borrow().progress_result();
-        let command_result = self.command_handler.process_pending(runtime)?;
-        let hook_eval_result = if let Some(evaluation_result) = eval_res
-            && let Some(threshold) = self.reward_threshold
-            && evaluation_result.avg_reward() >= threshold
-        {
-            HookResult::Break
-        } else {
-            HookResult::Continue
-        };
-        Ok(hook_eval_result.and(progress_result).and(command_result))
+        if let Some(timer) = &mut self.timer {
+            timer.start_phase();
+        }
+        Ok(outcome)
     }
 }
 
@@ -120,26 +132,34 @@ impl<A: Agent<Actor: ToSafetensors> + CheckpointAgent, E: Env>
     OnPolicyAlgorithmHooks<A, RolloutSampler<E>> for OnPolicyTrainingHooks<E>
 {
     fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>) -> HookResult {
-        self.timing_recorder.init();
-        self.progress.borrow().progress_result()
+        if let Some(timer) = &mut self.timer {
+            *timer = TimingRecorder::new();
+        }
+        self.state.borrow().progress.progress_result()
     }
 
     fn post_rollout_hook(
         &mut self,
         runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> HookResult {
-        self.timing_recorder.finish_current_phase_recording();
-        let steps_taken = runtime
-            .trajectory_containers()
-            .as_ref()
-            .iter()
-            .map(TrajectoryBatch::len)
-            .sum();
-        self.progress
+        if let Some(timer) = &mut self.timer {
+            timer.finish_collection();
+        }
+        let steps_taken = {
+            let batches = runtime.trajectory_containers();
+            if let Some(reporter) = &mut self.reporter {
+                reporter.update_average_reward(batches.as_ref());
+            }
+            batches.as_ref().iter().map(TrajectoryBatch::len).sum()
+        };
+        self.state
             .borrow_mut()
+            .progress
             .update_rollout_progress(steps_taken);
         let command_result = try_or_break!(self, self.command_handler.process_pending(runtime));
-        self.timing_recorder.record_new_phase(Phase::Training);
+        if let Some(timer) = &mut self.timer {
+            timer.start_phase();
+        }
         command_result
     }
 
@@ -158,23 +178,10 @@ impl<A: Agent<Actor: ToSafetensors> + CheckpointAgent, E: Env>
 
     fn finish_training_hook(
         &mut self,
-        runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
+        _runtime: &mut OnPolicyRuntime<A, RolloutSampler<E>>,
     ) -> Result<(), Error> {
-        let evaluator_result = self
-            .evaluator
-            .final_evaluation()
-            .map_or(Ok(()), |evaluator| {
-                let actor = runtime.actor();
-                let result = evaluator.evaluate(actor.clone())?;
-                self.progress.borrow_mut().increase_evaluations();
-                self.artifacts
-                    .write_evaluation(result, actor, runtime.sampler.obs_normalizer())
-            });
         let notification_result = self.command_handler.notify_stopped();
-        match self.error.take() {
-            Some(error) => Err(error),
-            None => evaluator_result.and(notification_result),
-        }
+        self.error.take().map_or(notification_result, Err)
     }
 }
 

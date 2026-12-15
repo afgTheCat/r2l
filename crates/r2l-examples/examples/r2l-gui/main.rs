@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{Pos2, Rect, UiBuilder};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
 use r2l::SamplerExecutionMode;
-use r2l::{GradientClippingConfig, PPOBuilder, PPORolloutStats, TrainingLimit};
+use r2l::{GradientClippingConfig, PPOBuilder, TrainingLimit, TrainingResult};
 use r2l_examples::EventBox;
 
 use crate::table::UpdateTable;
@@ -34,7 +34,7 @@ impl App {
             },
             best_table: UpdateTable {
                 clip_range,
-                progress: PPORolloutStats::default(),
+                ..Default::default()
             },
             average_rollout_rewards: vec![],
         }
@@ -50,10 +50,10 @@ impl eframe::App for App {
             let Ok(event) = event else {
                 break;
             };
-            let Ok(progress) = event.downcast::<PPORolloutStats>() else {
+            let Ok(progress) = event.downcast::<TrainingResult>() else {
                 break;
             };
-            let average_reward = progress.average_reward;
+            let average_reward = progress.rollout.average_reward;
             self.average_rollout_rewards.push(average_reward);
             self.recent_table.set_progress(*progress.clone());
             if self
@@ -110,7 +110,7 @@ const TARGET_KL: f32 = 0.01;
 const ENV_NAME: &str = "Pendulum-v1";
 
 fn train_ppo(
-    tx: Sender<PPORolloutStats>,
+    tx: Sender<TrainingResult>,
     total_rollouts: usize,
     clip_range: f32,
 ) -> anyhow::Result<()> {
@@ -124,7 +124,7 @@ fn train_ppo(
         .with_execution_mode(SamplerExecutionMode::SingleThreaded)
         .with_clip_range(clip_range)
         .with_training_limit(TrainingLimit::rollouts(total_rollouts));
-    let mut ppo = ppo_builder.with_rollout_reporter(tx).build()?;
+    let mut ppo = ppo_builder.with_result_sender(tx).build()?;
     ppo.train()?;
     Ok(())
 }
@@ -137,7 +137,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let (event_tx, event_rx): (Sender<EventBox>, Receiver<EventBox>) = mpsc::channel();
-    let (update_tx, update_rx): (Sender<PPORolloutStats>, Receiver<PPORolloutStats>) =
+    let (update_tx, update_rx): (Sender<TrainingResult>, Receiver<TrainingResult>) =
         mpsc::channel();
     let tx_to_events = event_tx.clone();
     std::thread::spawn(move || {

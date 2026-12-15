@@ -20,7 +20,7 @@ bimodal-array = { path = "../../../bimodal-array" }
 serde = { workspace = true, features = ["rc"] }
 yaml_serde = { workspace = true } 
 itertools = { workspace = true }
-csv = "1.4.0"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [features]
 default = []

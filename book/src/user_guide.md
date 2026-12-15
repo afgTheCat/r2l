@@ -80,10 +80,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let builder = PPOBuilder::gym("Pendulum-v1", 4)?;
     std::fs::create_dir_all("runs")?;
     let artifacts_config = TrainingArtifactsConfig::new("runs/pendulum")
-        .with_evaluation_results(true)
-        .with_training_timings(true)
+        .with_serialize_results(true)
         .with_inference_artifacts(true);
     let mut algorithm = builder
+        .with_training_timings(true)
         .with_training_artifacts(artifacts_config)
         .build()?;
     algorithm.train()?;
@@ -95,7 +95,7 @@ Under the hood, `r2l` evaluates the policy with dedicated environments that are
 reset and reused between evaluation passes, and remembers the best-performing
 policy. Evaluation selects modal actions (the mean for Gaussian policies),
 without exploration noise. It runs after every rollout by default. Its frequency and other
-settings can be customized with `EvaluationSettings`. Once training is done, the
+settings can be customized with `builder.with_evaluation_settings(settings)`. Once training is done, the
 following new files are created in the artifacts folder:
 
 ```sh
@@ -106,14 +106,24 @@ runs/pendulum
 ├── best_policy/
 │   ├── actor.safetensors
 │   └── score.yaml
-├── evaluations.csv
-└── timings.csv
+└── results.jsonl
 ```
 
-CSV artifacts are created with headers when missing. Existing files are validated
-against the expected headers and row types before new rows are appended. Empty
-files, mismatched headers, and invalid rows cause an error without changing the
-file. Use a new output directory for a separate training run.
+Each line in `results.jsonl` contains one `TrainingResult` for a completed
+update. It includes rollout progress and rewards, the PPO or A2C minibatch
+statistics, and optional evaluation and timing records. To read a line,
+use `serde_json::from_str::<r2l::TrainingResult>(line)`.
+
+Use `with_result_sender(tx)` on the builder to receive the same results live.
+The channel works with or without a run directory. To save results silently,
+omit the sender and call `with_log_progress(false)`. To keep checkpoints or
+the best policy without writing results, set `with_serialize_results(false)`
+on the artifact configuration.
+
+Timing is enabled by default. Call `with_training_timings(false)` on the builder
+to skip it. Evaluation runs when a schedule, reward threshold, or best-policy
+output requires it. If training reaches its limit before the first scheduled
+evaluation, the final update includes an evaluation.
 
 ## Running inference
 
@@ -283,7 +293,7 @@ use r2l::{EnvBuilderType, GymEnvBuilder, OnPolicyBuilder, TrainingArtifacts,
 let run = TrainingArtifacts::load("runs/pendulum")?;
 let envs = EnvBuilderType::homogeneous(GymEnvBuilder::new("Pendulum-v1"), 4)?;
 let builder = OnPolicyBuilder::<_, BurnPPO>::from_spec(run.spec().clone(), envs)?;
-builder.with_artifact_settings(TrainingArtifactsConfig::new(run.path()).with_checkpoint_interval(100))
+builder.with_training_artifacts(TrainingArtifactsConfig::new(run.path()).with_checkpoint_interval(100))
     .resume(&run, 100)?.train()?;
 # Ok(())
 # }

@@ -2,6 +2,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::{BufRead, BufReader, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
 };
@@ -19,15 +20,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     InferencePolicy, TrainingProgress,
-    training::spec::{AlgorithmSpec, BackendConfig, EvaluationSettings, NormalizerConfig},
+    training::spec::{AlgorithmSpec, BackendConfig, NormalizerConfig},
 };
 use crate::{
-    csv_artifact::CsvArtifact,
-    hooks::on_policy::{evaluation::EvaluationResult, timing::TimingRecord},
+    TrainingResult,
     normalizer::{NormalizerSnapshot, ObsNormalizer},
 };
 
-const EVALUATIONS_FILE: &str = "evaluations.csv";
+const RESULTS_FILE: &str = "results.jsonl";
 const ACTOR_FILE: &str = "actor.safetensors";
 const NORMALIZER_FILE: &str = "normalizer.yaml";
 
@@ -47,15 +47,13 @@ const SCORE: &str = "score.yaml";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TrainingArtifactsConfig {
     pub(crate) output_dir: PathBuf,
-    pub(crate) evaluation_results: bool,
-    pub(crate) training_timings: bool,
+    serialize_results: bool,
     pub(crate) inference_artifacts: bool,
     checkpoint_interval: Option<NonZeroUsize>,
-    pub(crate) evaluation_settings: EvaluationSettings,
 }
 
 impl TrainingArtifactsConfig {
-    /// Enables evaluation results, timing records, and best-policy output.
+    /// Enables training results and best-policy output.
     ///
     /// # Arguments
     ///
@@ -63,11 +61,9 @@ impl TrainingArtifactsConfig {
     pub fn new(output_dir: impl Into<PathBuf>) -> Self {
         Self {
             output_dir: Self::resolve_and_validate_output_dir(output_dir.into()),
-            evaluation_results: true,
-            training_timings: true,
+            serialize_results: true,
             inference_artifacts: true,
             checkpoint_interval: None,
-            evaluation_settings: EvaluationSettings::default(),
         }
     }
 
@@ -84,25 +80,14 @@ impl TrainingArtifactsConfig {
         self
     }
 
-    /// Sets whether evaluation results are written during training.
+    /// Controls persistence of the same training results delivered to live consumers.
     ///
     /// # Arguments
     ///
-    /// * `enabled` - Whether to write evaluation results.
+    /// * `enabled` - Append one JSON object per completed update to `results.jsonl`.
     #[must_use]
-    pub fn with_evaluation_results(mut self, enabled: bool) -> Self {
-        self.evaluation_results = enabled;
-        self
-    }
-
-    /// Sets whether training timing measurements are written.
-    ///
-    /// # Arguments
-    ///
-    /// * `enabled` - Whether to write training timing measurements.
-    #[must_use]
-    pub fn with_training_timings(mut self, enabled: bool) -> Self {
-        self.training_timings = enabled;
+    pub fn with_serialize_results(mut self, enabled: bool) -> Self {
+        self.serialize_results = enabled;
         self
     }
 
@@ -114,17 +99,6 @@ impl TrainingArtifactsConfig {
     #[must_use]
     pub fn with_inference_artifacts(mut self, enabled: bool) -> Self {
         self.inference_artifacts = enabled;
-        self
-    }
-
-    /// Sets the evaluation behavior used by artifacts and average-reward stopping.
-    ///
-    /// # Arguments
-    ///
-    /// * `evaluation_settings` - Settings that control evaluation frequency and execution.
-    #[must_use]
-    pub fn with_evaluation_settings(mut self, evaluation_settings: EvaluationSettings) -> Self {
-        self.evaluation_settings = evaluation_settings;
         self
     }
 
@@ -419,8 +393,7 @@ impl CheckpointWriter {
 pub struct ArtifactsWriter {
     checkpoint_writer: Option<CheckpointWriter>,
     best_policy: Option<BestPolicyWriter>,
-    evaluations: Option<CsvArtifact<EvaluationResult>>,
-    timings: Option<CsvArtifact<TimingRecord>>,
+    results: Option<fs::File>,
 }
 
 impl ArtifactsWriter {
@@ -457,53 +430,64 @@ impl ArtifactsWriter {
         } else {
             None
         };
-        let evaluations = settings
-            .evaluation_results
-            .then(|| CsvArtifact::open(&run.root.join(EVALUATIONS_FILE)))
-            .transpose()?;
-        let timings = settings
-            .training_timings
-            .then(|| CsvArtifact::open(&run.root.join("timings.csv")))
+        let results = settings
+            .serialize_results
+            .then(|| Self::open_results(&run.root.join(RESULTS_FILE)))
             .transpose()?;
         Ok(Self {
-            best_policy,
-            evaluations,
-            timings,
             checkpoint_writer,
+            best_policy,
+            results,
         })
     }
 
+    fn open_results(path: &Path) -> Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
+        let mut reader = BufReader::new(&file);
+        let mut line = String::new();
+        while reader.read_line(&mut line)? != 0 {
+            serde_json::from_str::<TrainingResult>(&line).map_err(Error::wrap)?;
+            if !line.ends_with('\n') {
+                return Err(Error::invalid_state(
+                    "append training results",
+                    "incomplete JSONL record",
+                ));
+            }
+            line.clear();
+        }
+        Ok(file)
+    }
+
     pub(crate) fn needs_evaluator(&self) -> bool {
-        self.evaluations.is_some() || self.best_policy.is_some()
+        self.best_policy.is_some()
     }
 
-    pub(crate) fn records_timings(&self) -> bool {
-        self.timings.is_some()
+    pub(crate) fn records_results(&self) -> bool {
+        self.results.is_some()
     }
 
-    pub(crate) fn write_timing(&mut self, record: Option<TimingRecord>) -> Result<()> {
-        let Some(csv) = &mut self.timings else {
-            return Ok(());
-        };
-        let Some(record) = record else {
-            return Ok(());
-        };
-        csv.write(&record)
+    pub(crate) fn write_result(&mut self, result: &TrainingResult) -> Result<()> {
+        if let Some(file) = &mut self.results {
+            let mut line = serde_json::to_vec(result).map_err(Error::wrap)?;
+            line.push(b'\n');
+            file.write_all(&line)?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn write_evaluation(
+    pub(crate) fn write_best_policy(
         &mut self,
-        record: EvaluationResult,
+        score: f32,
         actor: impl ToSafetensors,
         normalizer: Option<ObsNormalizer>,
     ) -> Result<()> {
-        if let Some(csv) = &mut self.evaluations {
-            csv.write(&record)?;
-        }
-        let score = record.avg_reward();
         if let Some(output) = &mut self.best_policy {
             output.write(score, actor, normalizer)?;
-        };
+        }
         Ok(())
     }
 

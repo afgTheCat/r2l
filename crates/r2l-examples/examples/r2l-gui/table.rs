@@ -1,15 +1,21 @@
 use egui::{Id, Margin};
 use egui_table::{Column, HeaderCellInfo};
-use r2l::PPORolloutStats;
+use r2l::{LearningStats, PPOTrainingResult, TrainingResult};
 
 #[derive(Default)]
 pub struct UpdateTable {
-    pub progress: PPORolloutStats,
+    pub progress: PPOTrainingResult,
+    pub average_reward: f32,
     pub clip_range: f32,
 }
 
 impl UpdateTable {
-    pub fn set_progress(&mut self, progress: PPORolloutStats) {
+    pub fn set_progress(&mut self, result: TrainingResult) {
+        let LearningStats::PPO(progress) = result.learning else {
+            unreachable!("PPO training always produces PPO statistics")
+        };
+        self.average_reward = result.rollout.average_reward;
+        self.clip_range = progress.clip_range;
         self.progress = progress;
     }
 
@@ -73,7 +79,7 @@ impl UpdateTable {
             ),
             9 => select_row_or_col!(
                 "average_reward".to_owned(),
-                format!("{:?}", self.progress.average_reward)
+                format!("{:?}", self.average_reward)
             ),
             10 => select_row_or_col!(
                 "learning_rate".to_owned(),

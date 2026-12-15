@@ -3,7 +3,7 @@ use std::{io, sync::mpsc};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use r2l::{
-    OnPolicyControlEndpoint, OnPolicyControlHandle, PPOBuilder, PPORolloutStats, TrainingLimit,
+    OnPolicyControlEndpoint, OnPolicyControlHandle, PPOBuilder, TrainingLimit, TrainingResult,
 };
 use r2l_core::error::Result;
 use r2l_examples::EventBox;
@@ -25,10 +25,10 @@ const ENV_NAME: &str = "Pendulum-v1";
 #[derive(Debug)]
 struct App {
     exit: bool,
-    latest_update: Option<PPORolloutStats>,
+    latest_update: Option<TrainingResult>,
     rx: Receiver<EventBox>,
     ppo_control: OnPolicyControlHandle,
-    best_update: Option<PPORolloutStats>,
+    best_update: Option<TrainingResult>,
     average_rollout_rewards: Vec<f32>,
     total_rollouts: usize,
     current_rollout: usize,
@@ -87,7 +87,7 @@ impl App {
             terminal.draw(|frame| self.draw(frame))?;
             let event = self.rx.recv().map_err(io::Error::other)?;
             event
-                .downcast::<PPORolloutStats>()
+                .downcast::<TrainingResult>()
                 .map(|progress| {
                     self.current_rollout += 1;
                     self.handle_progress(*progress);
@@ -103,12 +103,12 @@ impl App {
         Ok(())
     }
 
-    fn handle_progress(&mut self, progress: PPORolloutStats) {
-        let average_reward = progress.average_reward;
+    fn handle_progress(&mut self, progress: TrainingResult) {
+        let average_reward = progress.rollout.average_reward;
         self.average_rollout_rewards.push(average_reward);
         match &self.best_update {
             None => self.best_update = Some(progress.clone()),
-            Some(current_best) if current_best.average_reward < average_reward => {
+            Some(current_best) if current_best.rollout.average_reward < average_reward => {
                 self.best_update = Some(progress.clone());
             }
             _ => {}
@@ -138,9 +138,12 @@ impl App {
         self.exit = true;
     }
 
-    fn ppo_progress_to_table<'a>(ppo_progress: &'a PPORolloutStats, name: &'a str) -> Table<'a> {
+    fn ppo_progress_to_table<'a>(result: &'a TrainingResult, name: &'a str) -> Table<'a> {
         let block = Block::bordered().title(name).border_set(border::THICK);
         let widths = [Constraint::Percentage(50), Constraint::Percentage(50)];
+        let r2l::LearningStats::PPO(ppo_progress) = &result.learning else {
+            unreachable!("PPO training always produces PPO statistics")
+        };
         let entropy_loss = ppo_progress.entropy_loss();
         let value_loss = ppo_progress.value_loss();
         let policy_loss = ppo_progress.policy_loss();
@@ -149,7 +152,7 @@ impl App {
             // Row::new(vec!["approx_kl".into(), ppo_progress.approx_kl.to_string()]),
             Row::new(vec![
                 "Average reward".into(),
-                ppo_progress.average_reward.to_string(),
+                result.rollout.average_reward.to_string(),
             ]),
             Row::new(vec!["Clip fraction".into(), clip_fraction.to_string()]),
             Row::new(vec![
@@ -178,8 +181,8 @@ impl App {
     fn draw_statistics(
         statistics_area: Rect,
         buf: &mut Buffer,
-        latest_update: &PPORolloutStats,
-        best_update: &PPORolloutStats,
+        latest_update: &TrainingResult,
+        best_update: &TrainingResult,
     ) {
         let vertical_area =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]);
@@ -275,11 +278,11 @@ fn handle_input_events(tx: mpsc::Sender<EventBox>) {
 
 fn train_ppo(
     ppo_builder: PPOBuilder<GymEnv>,
-    tx: Sender<PPORolloutStats>,
+    tx: Sender<TrainingResult>,
     control_endpoint: OnPolicyControlEndpoint,
 ) -> anyhow::Result<()> {
     let mut ppo = ppo_builder
-        .with_rollout_reporter(tx)
+        .with_result_sender(tx)
         .with_control(control_endpoint)
         .build()?;
     ppo.train()?;
@@ -301,7 +304,7 @@ fn ppo_builder(total_rollouts: usize) -> Result<PPOBuilder<GymEnv>> {
         .with_log_progress(false))
 }
 
-fn adapt_ppo_events(update_rx: Receiver<PPORolloutStats>, tx_to_updates: Sender<EventBox>) {
+fn adapt_ppo_events(update_rx: Receiver<TrainingResult>, tx_to_updates: Sender<EventBox>) {
     std::thread::spawn(move || {
         while let Ok(update) = update_rx.recv() {
             if tx_to_updates.send(Box::new(update)).is_err() {
