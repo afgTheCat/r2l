@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use egui::{Pos2, Rect, UiBuilder};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
-use r2l::{PPOBuilder, PPORolloutStats, TrainingLimit};
+use r2l::SamplerExecutionMode;
+use r2l::{GradientClippingConfig, PPOBuilder, RolloutReport, TrainingLimit};
 use r2l_examples::EventBox;
-use r2l_sampler::SamplerExecutionMode;
 
 use crate::table::UpdateTable;
 
@@ -16,7 +16,7 @@ struct App {
     recent_table: UpdateTable,
     best_table: UpdateTable,
     rx: Receiver<EventBox>,
-    average_rollout_rewards: Vec<f32>,
+    average_rollout_rewards: Vec<PlotPoint>,
 }
 
 impl App {
@@ -34,7 +34,7 @@ impl App {
             },
             best_table: UpdateTable {
                 clip_range,
-                progress: PPORolloutStats::default(),
+                ..Default::default()
             },
             average_rollout_rewards: vec![],
         }
@@ -42,29 +42,32 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_secs_f64(0.25));
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(0.25));
         loop {
             let event = self.rx.try_recv();
             let Ok(event) = event else {
                 break;
             };
-            let Ok(progress) = event.downcast::<PPORolloutStats>() else {
+            let Ok(progress) = event.downcast::<RolloutReport>() else {
                 break;
             };
-            let average_reward = progress.average_reward;
-            self.average_rollout_rewards.push(average_reward);
-            self.recent_table.set_progress(*progress.clone());
-            if self
-                .average_rollout_rewards
-                .iter()
-                .all(|reward| *reward <= average_reward)
-            {
-                self.best_table.set_progress(*progress);
+            if let Some(reward) = progress.rollout.average_reward {
+                self.average_rollout_rewards
+                    .push(PlotPoint::new(progress.rollout.rollout_idx as f64, reward));
+                if self
+                    .best_table
+                    .average_reward
+                    .is_none_or(|best| reward >= best)
+                {
+                    self.best_table.set_progress(*progress.clone());
+                }
             }
+            self.recent_table.set_progress(*progress);
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let available_rect = Rect::from_min_max(
                 Pos2::new(0., 0.),
                 Pos2::new(ui.available_width(), ui.available_height()),
@@ -89,12 +92,7 @@ impl eframe::App for App {
                 Plot::new("Plot")
                     .legend(Legend::default())
                     .show(ui, |plot_ui| {
-                        let plot_points = self
-                            .average_rollout_rewards
-                            .iter()
-                            .enumerate()
-                            .map(|(idx, reward)| PlotPoint::from([idx as f64, *reward as f64]))
-                            .collect();
+                        let plot_points = self.average_rollout_rewards.clone();
                         plot_ui
                             .line(Line::new("curve", PlotPoints::Owned(plot_points)).name("curve"));
                     })
@@ -109,22 +107,21 @@ const TARGET_KL: f32 = 0.01;
 const ENV_NAME: &str = "Pendulum-v1";
 
 fn train_ppo(
-    tx: Sender<PPORolloutStats>,
+    tx: Sender<RolloutReport>,
     total_rollouts: usize,
     clip_range: f32,
 ) -> anyhow::Result<()> {
     let ppo_builder = PPOBuilder::gym(ENV_NAME, 10)?
         .with_burn()
-        .with_seed(0)
+        .with_seed(Some(0))
         .with_entropy_coefficient(ENT_COEFF)
-        .with_gradient_clipping(Some(MAX_GRAD_NORM))
+        .with_gradient_clipping(GradientClippingConfig::Norm(MAX_GRAD_NORM))
         .with_target_kl(Some(TARGET_KL))
         .with_rollout_steps(2048)
         .with_execution_mode(SamplerExecutionMode::SingleThreaded)
         .with_clip_range(clip_range)
-        .with_training_limit(TrainingLimit::rollouts(total_rollouts))
-        .with_rollout_reporter(Some(tx));
-    let mut ppo = ppo_builder.build()?;
+        .with_training_limit(TrainingLimit::rollouts(total_rollouts));
+    let mut ppo = ppo_builder.with_result_sender(tx).build()?;
     ppo.train()?;
     Ok(())
 }
@@ -137,8 +134,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let (event_tx, event_rx): (Sender<EventBox>, Receiver<EventBox>) = mpsc::channel();
-    let (update_tx, update_rx): (Sender<PPORolloutStats>, Receiver<PPORolloutStats>) =
-        mpsc::channel();
+    let (update_tx, update_rx): (Sender<RolloutReport>, Receiver<RolloutReport>) = mpsc::channel();
     let tx_to_events = event_tx.clone();
     std::thread::spawn(move || {
         while let Ok(update) = update_rx.recv() {

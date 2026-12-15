@@ -16,7 +16,10 @@ pub trait Agent {
     /// Actor type used by samplers to collect new rollouts.
     type Actor: Actor<Tensor = Self::Tensor> + Clone;
 
-    /// Returns an actor snapshot for rollout collection.
+    /// Returns an actor for rollout collection.
+    ///
+    /// Backends may share live parameter storage. Finish collecting rollouts
+    /// before updating the learner, as the built-in training loop does.
     fn actor(&self) -> Self::Actor;
 
     /// Learns from a batch of trajectory containers.
@@ -67,6 +70,10 @@ pub struct OnPolicyRuntime<A: Agent, S: Sampler> {
 }
 
 impl<A: Agent, S: Sampler> OnPolicyRuntime<A, S> {
+    pub fn new(agent: A, sampler: S) -> Self {
+        Self { agent, sampler }
+    }
+
     /// Collects a fresh set of rollouts using the sampler-facing actor.
     ///
     /// # Errors
@@ -98,49 +105,40 @@ impl<A: Agent, S: Sampler> OnPolicyRuntime<A, S> {
         self.agent.learn(&buffers)
     }
 
-    /// Returns the agent-facing actor snapshot.
+    /// Returns the agent-facing actor for the current parameters.
     pub fn actor(&self) -> A::Actor {
         self.agent.actor()
     }
 }
 
 /// Lifecycle hooks that control an [`OnPolicyAlgorithm`] training loop.
-pub trait OnPolicyAlgorithmHooks {
-    /// Agent type controlled by the training loop.
-    type A: Agent;
-    /// Sampler type controlled by the training loop.
-    type S: Sampler;
-
+pub trait OnPolicyAlgorithmHooks<A: Agent, S: Sampler> {
     /// Called once before rollout/training starts.
-    fn init_hook(&mut self, runtime: &mut OnPolicyRuntime<Self::A, Self::S>) -> HookResult;
+    fn init_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult;
 
     /// Called after rollouts are collected and before agent learning.
-    fn post_rollout_hook(&mut self, runtime: &mut OnPolicyRuntime<Self::A, Self::S>) -> HookResult;
+    fn post_rollout_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult;
 
     /// Called after the agent has learned from the latest rollouts.
-    fn post_training_hook(&mut self, runtime: &mut OnPolicyRuntime<Self::A, Self::S>)
-    -> HookResult;
+    fn post_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> HookResult;
 
     /// Called once when the loop exits.
     ///
     /// # Errors
     ///
     /// Returns an error if end-of-training finalization fails.
-    fn finish_training_hook(
-        &mut self,
-        runtime: &mut OnPolicyRuntime<Self::A, Self::S>,
-    ) -> Result<(), Error>;
+    fn finish_training_hook(&mut self, runtime: &mut OnPolicyRuntime<A, S>) -> Result<(), Error>;
 }
 
 /// Generic on-policy training loop combining a runtime with lifecycle hooks.
-pub struct OnPolicyAlgorithm<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A = A, S = S>> {
+pub struct OnPolicyAlgorithm<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A, S>> {
     /// Coupled training runtime.
     pub runtime: OnPolicyRuntime<A, S>,
     /// Lifecycle hooks.
     pub hooks: H,
 }
 
-impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A = A, S = S>> OnPolicyAlgorithm<A, S, H> {
+impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A, S>> OnPolicyAlgorithm<A, S, H> {
     fn training_loop(&mut self) -> Result<(), Error> {
         return_on_hook_result!(self.hooks.init_hook(&mut self.runtime));
         loop {
@@ -154,10 +152,25 @@ impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A = A, S = S>> OnPolicyAlgo
     }
 }
 
-impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A = A, S = S>> OnPolicyAlgorithm<A, S, H> {
-    /// Creates an on-policy algorithm from its runtime and lifecycle hooks.
-    pub fn new(runtime: OnPolicyRuntime<A, S>, hooks: H) -> Self {
-        Self { runtime, hooks }
+impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A, S>> OnPolicyAlgorithm<A, S, H> {
+    /// Creates an on-policy algorithm from an agent, sampler, and lifecycle hooks.
+    ///
+    /// # Arguments
+    ///
+    /// * `agent` - Trainable agent updated after each rollout.
+    /// * `sampler` - Collector that supplies trajectories to the agent.
+    /// * `hooks` - Lifecycle callbacks that control training and finalization.
+    pub fn new(agent: A, sampler: S, hooks: H) -> Self {
+        Self {
+            runtime: OnPolicyRuntime::new(agent, sampler),
+            hooks,
+        }
+    }
+
+    /// Consumes the algorithm, returning its agent, sampler, and lifecycle hooks.
+    #[must_use]
+    pub fn into_parts(self) -> (A, S, H) {
+        (self.runtime.agent, self.runtime.sampler, self.hooks)
     }
 
     /// Runs training until a hook requests termination.
@@ -170,5 +183,164 @@ impl<A: Agent, S: Sampler, H: OnPolicyAlgorithmHooks<A = A, S = S>> OnPolicyAlgo
         let training_result = self.training_loop();
         let finalization_result = self.hooks.finish_training_hook(&mut self.runtime);
         training_result.and(finalization_result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use super::*;
+    use crate::tensor::VecTensor;
+
+    type Events = Rc<RefCell<Vec<&'static str>>>;
+
+    #[derive(Clone)]
+    struct TestActor;
+
+    impl Actor for TestActor {
+        type Tensor = VecTensor;
+
+        fn action(&self, observation: VecTensor) -> Result<VecTensor, Error> {
+            Ok(observation)
+        }
+
+        fn mode_action(&self, observation: VecTensor) -> Result<VecTensor, Error> {
+            Ok(observation)
+        }
+    }
+
+    struct TestAgent {
+        events: Events,
+        fail: bool,
+    }
+
+    impl Agent for TestAgent {
+        type Tensor = VecTensor;
+        type Actor = TestActor;
+
+        fn actor(&self) -> TestActor {
+            TestActor
+        }
+
+        fn learn<B: TrajectoryBatch<VecTensor>>(&mut self, _buffers: &[B]) -> Result<(), Error> {
+            self.events.borrow_mut().push("learn");
+            if self.fail {
+                Err(Error::invalid_state("learn", "test failure"))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn set_learning_rate(&mut self, _learning_rate: f64) {}
+    }
+
+    struct TestSampler(Events);
+
+    impl Sampler for TestSampler {
+        type Tensor = VecTensor;
+
+        fn collect_rollouts<A: Actor<Tensor = VecTensor> + Clone>(
+            &mut self,
+            _actor: A,
+        ) -> Result<(), Error> {
+            self.0.borrow_mut().push("collect");
+            Ok(())
+        }
+
+        fn trajectory_views(&mut self) -> impl AsRef<[TrajectoryView<'_, VecTensor>]> {
+            Vec::new()
+        }
+    }
+
+    struct TestHooks {
+        events: Events,
+        stop_at: &'static str,
+    }
+
+    impl TestHooks {
+        fn record(&self, phase: &'static str) -> HookResult {
+            self.events.borrow_mut().push(phase);
+            if phase == self.stop_at {
+                HookResult::Break
+            } else {
+                HookResult::Continue
+            }
+        }
+    }
+
+    // The hook type does not need to carry the agent or sampler types itself.
+    impl<A: Agent, S: Sampler> OnPolicyAlgorithmHooks<A, S> for TestHooks {
+        fn init_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
+            self.record("init")
+        }
+
+        fn post_rollout_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
+            self.record("post_rollout")
+        }
+
+        fn post_training_hook(&mut self, _runtime: &mut OnPolicyRuntime<A, S>) -> HookResult {
+            self.record("post_training")
+        }
+
+        fn finish_training_hook(
+            &mut self,
+            _runtime: &mut OnPolicyRuntime<A, S>,
+        ) -> Result<(), Error> {
+            self.events.borrow_mut().push("finish");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn preserves_lifecycle_and_returns_original_components() {
+        let cases: &[(&str, bool, &[&str])] = &[
+            ("init", false, &["init", "finish"]),
+            (
+                "post_rollout",
+                false,
+                &["init", "collect", "post_rollout", "finish"],
+            ),
+            (
+                "post_training",
+                false,
+                &[
+                    "init",
+                    "collect",
+                    "post_rollout",
+                    "learn",
+                    "post_training",
+                    "finish",
+                ],
+            ),
+            (
+                "post_training",
+                true,
+                &["init", "collect", "post_rollout", "learn", "finish"],
+            ),
+        ];
+        for &(stop_at, fail, expected) in cases {
+            let events = Events::default();
+            let agent = TestAgent {
+                events: events.clone(),
+                fail,
+            };
+            let sampler = TestSampler(events.clone());
+            let hooks = TestHooks {
+                events: events.clone(),
+                stop_at,
+            };
+            let mut algorithm = OnPolicyAlgorithm::new(agent, sampler, hooks);
+
+            assert_eq!(algorithm.train().is_err(), fail);
+            assert_eq!(events.borrow().as_slice(), expected);
+
+            let (agent, sampler, hooks) = algorithm.into_parts();
+            assert!(Rc::ptr_eq(&events, &agent.events));
+            assert!(Rc::ptr_eq(&events, &sampler.0));
+            assert!(Rc::ptr_eq(&events, &hooks.events));
+            assert_eq!(agent.fail, fail);
+            assert_eq!(hooks.stop_at, stop_at);
+        }
     }
 }

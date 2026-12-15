@@ -2,7 +2,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::{io, sync::mpsc};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use r2l::{OnPolicyControlHandle, PPOBuilder, PPORolloutStats, TrainingLimit};
+use r2l::{
+    OnPolicyControlEndpoint, OnPolicyControlHandle, PPOBuilder, RolloutReport, TrainingLimit,
+};
 use r2l_core::error::Result;
 use r2l_examples::EventBox;
 use r2l_gym::GymEnv;
@@ -23,11 +25,11 @@ const ENV_NAME: &str = "Pendulum-v1";
 #[derive(Debug)]
 struct App {
     exit: bool,
-    latest_update: Option<PPORolloutStats>,
+    latest_update: Option<RolloutReport>,
     rx: Receiver<EventBox>,
     ppo_control: OnPolicyControlHandle,
-    best_update: Option<PPORolloutStats>,
-    average_rollout_rewards: Vec<f32>,
+    best_update: Option<RolloutReport>,
+    average_rollout_rewards: Vec<(f64, f64)>,
     total_rollouts: usize,
     current_rollout: usize,
 }
@@ -37,14 +39,19 @@ impl Widget for &App {
     where
         Self: Sized,
     {
-        if let (Some(latest_update), Some(best_update)) = (&self.latest_update, &self.best_update) {
+        if let Some(latest_update) = &self.latest_update {
             let horizontal_area = Layout::vertical([
                 Constraint::Percentage(40),
                 Constraint::Percentage(10),
                 Constraint::Percentage(50),
             ]);
             let [statistics_area, progress_bar_area, chart_area] = horizontal_area.areas(area);
-            App::draw_statistics(statistics_area, buf, latest_update, best_update);
+            App::draw_statistics(
+                statistics_area,
+                buf,
+                latest_update,
+                self.best_update.as_ref(),
+            );
             let progress = self.current_rollout as f64 / self.total_rollouts as f64;
             App::draw_progress_bar(progress_bar_area, buf, progress);
             self.draw_chart(chart_area, buf);
@@ -85,9 +92,9 @@ impl App {
             terminal.draw(|frame| self.draw(frame))?;
             let event = self.rx.recv().map_err(io::Error::other)?;
             event
-                .downcast::<PPORolloutStats>()
+                .downcast::<RolloutReport>()
                 .map(|progress| {
-                    self.current_rollout += 1;
+                    self.current_rollout = progress.rollout.rollout_idx;
                     self.handle_progress(*progress);
                 })
                 .or_else(|event| {
@@ -101,15 +108,18 @@ impl App {
         Ok(())
     }
 
-    fn handle_progress(&mut self, progress: PPORolloutStats) {
-        let average_reward = progress.average_reward;
-        self.average_rollout_rewards.push(average_reward);
-        match &self.best_update {
-            None => self.best_update = Some(progress.clone()),
-            Some(current_best) if current_best.average_reward < average_reward => {
+    fn handle_progress(&mut self, progress: RolloutReport) {
+        if let Some(reward) = progress.rollout.average_reward {
+            self.average_rollout_rewards
+                .push((progress.rollout.rollout_idx as f64, f64::from(reward)));
+            if self
+                .best_update
+                .as_ref()
+                .and_then(|best| best.rollout.average_reward)
+                .is_none_or(|best| reward > best)
+            {
                 self.best_update = Some(progress.clone());
             }
-            _ => {}
         }
         self.latest_update = Some(progress);
     }
@@ -136,9 +146,12 @@ impl App {
         self.exit = true;
     }
 
-    fn ppo_progress_to_table<'a>(ppo_progress: &'a PPORolloutStats, name: &'a str) -> Table<'a> {
+    fn ppo_progress_to_table<'a>(result: &'a RolloutReport, name: &'a str) -> Table<'a> {
         let block = Block::bordered().title(name).border_set(border::THICK);
         let widths = [Constraint::Percentage(50), Constraint::Percentage(50)];
+        let r2l::LearningStats::PPO(ppo_progress) = &result.learning else {
+            unreachable!("PPO training always produces PPO statistics")
+        };
         let entropy_loss = ppo_progress.entropy_loss();
         let value_loss = ppo_progress.value_loss();
         let policy_loss = ppo_progress.policy_loss();
@@ -147,7 +160,10 @@ impl App {
             // Row::new(vec!["approx_kl".into(), ppo_progress.approx_kl.to_string()]),
             Row::new(vec![
                 "Average reward".into(),
-                ppo_progress.average_reward.to_string(),
+                result
+                    .rollout
+                    .average_reward
+                    .map_or_else(|| "n/a".into(), |reward| reward.to_string()),
             ]),
             Row::new(vec!["Clip fraction".into(), clip_fraction.to_string()]),
             Row::new(vec![
@@ -176,27 +192,24 @@ impl App {
     fn draw_statistics(
         statistics_area: Rect,
         buf: &mut Buffer,
-        latest_update: &PPORolloutStats,
-        best_update: &PPORolloutStats,
+        latest_update: &RolloutReport,
+        best_update: Option<&RolloutReport>,
     ) {
         let vertical_area =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]);
         let [latest_stat_area, best_stat_area] = vertical_area.areas(statistics_area);
         Self::ppo_progress_to_table(latest_update, "Latest update").render(latest_stat_area, buf);
-        Self::ppo_progress_to_table(best_update, "Best update").render(best_stat_area, buf);
+        if let Some(best_update) = best_update {
+            Self::ppo_progress_to_table(best_update, "Best update").render(best_stat_area, buf);
+        }
     }
 
     fn draw_chart(&self, chart_area: Rect, buf: &mut Buffer) {
-        let rewards: Vec<_> = self
-            .average_rollout_rewards
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (i as f64, *d as f64))
-            .collect();
+        let rewards = &self.average_rollout_rewards;
         if rewards.is_empty() {
             Line::from("Waiting for data to render").render(chart_area, buf);
         } else {
-            let x_bounds = [0., rewards.last().unwrap().0];
+            let x_bounds = [0., self.current_rollout as f64];
             let y_bounds = [
                 rewards
                     .iter()
@@ -215,7 +228,7 @@ impl App {
                     .marker(symbols::Marker::Braille)
                     .style(Style::new().fg(Color::Blue))
                     .graph_type(GraphType::Line)
-                    .data(&rewards),
+                    .data(rewards),
             ];
             let chart = Chart::new(dataset)
                 .block(
@@ -271,15 +284,22 @@ fn handle_input_events(tx: mpsc::Sender<EventBox>) {
     });
 }
 
-fn train_ppo(ppo_builder: PPOBuilder<GymEnv>) -> anyhow::Result<()> {
-    let mut ppo = ppo_builder.build()?;
+fn train_ppo(
+    ppo_builder: PPOBuilder<GymEnv>,
+    tx: Sender<RolloutReport>,
+    control_endpoint: OnPolicyControlEndpoint,
+) -> anyhow::Result<()> {
+    let mut ppo = ppo_builder
+        .with_result_sender(tx)
+        .with_control(control_endpoint)
+        .build()?;
     ppo.train()?;
     Ok(())
 }
 
-fn ppo_builder(tx: Sender<PPORolloutStats>, total_rollouts: usize) -> Result<PPOBuilder<GymEnv>> {
+fn ppo_builder(total_rollouts: usize) -> Result<PPOBuilder<GymEnv>> {
     Ok(PPOBuilder::gym(ENV_NAME, 4)?
-        .with_candle(candle_core::Device::Cpu)
+        .with_candle(r2l::CandleDeviceConfig::Cpu)
         .with_execution_mode(r2l::SamplerExecutionMode::MultiThreaded)
         .with_clip_range(0.2)
         .with_entropy_coefficient(0.)
@@ -289,11 +309,10 @@ fn ppo_builder(tx: Sender<PPORolloutStats>, total_rollouts: usize) -> Result<PPO
         .with_rollout_steps(1024)
         .with_total_epochs(10)
         .with_training_limit(TrainingLimit::rollouts(total_rollouts))
-        .with_log_progress(false)
-        .with_rollout_reporter(Some(tx)))
+        .with_log_progress(false))
 }
 
-fn adapt_ppo_events(update_rx: Receiver<PPORolloutStats>, tx_to_updates: Sender<EventBox>) {
+fn adapt_ppo_events(update_rx: Receiver<RolloutReport>, tx_to_updates: Sender<EventBox>) {
     std::thread::spawn(move || {
         while let Ok(update) = update_rx.recv() {
             if tx_to_updates.send(Box::new(update)).is_err() {
@@ -309,15 +328,16 @@ fn main() -> io::Result<()> {
     handle_input_events(event_tx.clone());
     adapt_ppo_events(update_rx, event_tx.clone());
     let total_rollouts = 30;
-    let (ppo_builder, control_handle) = ppo_builder(update_tx, total_rollouts)
-        .map_err(io::Error::other)?
-        .with_control();
-    std::thread::spawn(move || match train_ppo(ppo_builder) {
-        Ok(()) => {}
-        Err(err) => {
-            eprintln!("ppo was not trained normally, err: {err}");
-        }
-    });
+    let (control_endpoint, control_handle) = OnPolicyControlEndpoint::channel();
+    let ppo_builder = ppo_builder(total_rollouts).map_err(io::Error::other)?;
+    std::thread::spawn(
+        move || match train_ppo(ppo_builder, update_tx, control_endpoint) {
+            Ok(()) => {}
+            Err(err) => {
+                eprintln!("ppo was not trained normally, err: {err}");
+            }
+        },
+    );
     let mut terminal = ratatui::init();
     let app_result = App::new(total_rollouts, event_rx, control_handle).run(&mut terminal);
     ratatui::restore();

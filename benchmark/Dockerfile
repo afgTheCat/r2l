@@ -3,6 +3,8 @@ FROM lukemathwalker/cargo-chef:0.1.78-rust-bookworm AS chef
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends python3-dev \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=command_barrier . /opt/command_barrier
+COPY --from=bimodal_array . /opt/bimodal-array
 WORKDIR /opt/r2l
 
 FROM chef AS planner
